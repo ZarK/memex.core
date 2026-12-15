@@ -347,13 +347,14 @@ export function networkView(state: NetworkState): string {
   const vpn = network.vpnAddresses.length ? network.vpnAddresses.join(", ") : "None detected";
   const paused = network.pause.paused;
   const pauseText = !paused
-    ? "AI jobs are running normally."
+    ? "Active"
     : network.pause.indefinite || !network.pause.until
       ? "Paused until resumed."
       : `Paused until ${network.pause.until}.`;
+  const hostLabel = network.computerName.trim() || "here";
   return `${notice(state.error)}
     <section part="section">
-      <h3>This computer</h3>
+      <h3>Computer</h3>
       <form data-form="identity">
         <label>Computer name <input name="computerName" required value="${e(network.computerName)}" aria-label="Computer name"></label>
         <button type="submit">Save</button>
@@ -396,11 +397,11 @@ export function networkView(state: NetworkState): string {
       <h3>Sharing and startup</h3>
       <label class="toggle">
         <input type="checkbox" data-action="toggle-remote-compute" ${network.allowRemoteCompute ? "checked" : ""}>
-        <span>Allow paired computers to run AI jobs on this computer</span>
+        <span>Allow paired computers to run AI jobs on ${e(hostLabel)}</span>
       </label>
       <label class="toggle">
         <input type="checkbox" data-action="toggle-autostart" ${network.autostart ? "checked" : ""}>
-        <span>Start Memex Node automatically when I sign in</span>
+        <span>Start Memex Node automatically when you sign in</span>
       </label>
     </section>`;
 }
@@ -415,11 +416,12 @@ export interface ComputePoolState {
 
 function computeNodeRow(node: ComputeNode, confirming: string | null | undefined): string {
   const id = e(node.id);
+  const { local: isLocal } = node;
   const hardware = formatHardwareSummary(node.hardware);
   const speed = formatThroughput(node.throughputItemsPerSec);
   const activity = [
-    node.activeStage ? `Stage: ${node.activeStage}` : null,
-    node.warmModel ? `Warm model: ${node.warmModel}` : null,
+    node.activeStage ? `Running ${node.activeStage}` : null,
+    node.warmModel ? `In memory: ${node.warmModel}` : null,
   ].filter(Boolean);
   const stateLabel = nodeStates[node.state] ?? node.state;
   return `
@@ -430,7 +432,7 @@ function computeNodeRow(node: ComputeNode, confirming: string | null | undefined
       <div class="main">
         <div class="title-line">
           <strong>${e(node.name)}</strong>
-          ${node.local ? `<span part="badge" class="badge">This computer</span>` : ""}
+          ${isLocal ? `<span part="badge" class="badge">Local</span>` : ""}
           ${node.address ? `<span class="sub mono">${e(node.address)}</span>` : ""}
         </div>
         <span class="sub">${e(hardware)}</span>
@@ -439,7 +441,7 @@ function computeNodeRow(node: ComputeNode, confirming: string | null | undefined
       <span class="state" data-state="${e(node.state)}">${e(stateLabel)}</span>
       <span class="speed mono">${e(speed)}</span>
       <div class="actions">
-        ${node.local
+        ${isLocal
           ? ""
           : confirming === node.id
             ? confirmRow(node.id, `Remove ${node.name} from the compute pool?`, "remove-node")

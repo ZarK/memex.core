@@ -199,8 +199,8 @@ describe("network, pairing, and compute pool views", () => {
     expect(html).toContain("Pause AI jobs");
     expect(html).toContain(`data-action="pause-hour"`);
     expect(html).toContain(`data-action="pause-indefinite"`);
-    expect(html).toContain("Allow paired computers to run AI jobs on this computer");
-    expect(html).toContain("Start Memex Node automatically when I sign in");
+    expect(html).toContain("Allow paired computers to run AI jobs on Studio Desktop");
+    expect(html).toContain("Start Memex Node automatically when you sign in");
 
     const paused = networkView({
       network: sampleNetwork({ pause: { paused: true, until: "2026-12-15T21:00:00Z", indefinite: false } }),
@@ -224,9 +224,9 @@ describe("network, pairing, and compute pool views", () => {
     expect(html).toContain("4 installed (2.4 GB)");
     expect(html).toContain("Ollama (available), vLLM (offline)");
     expect(html).toContain(`data-action="pair-node"`);
-    expect(html).toContain("This computer");
+    expect(html).toContain("Local");
     expect(html).toContain("RTX 4090 (24.0 GB VRAM) · Ryzen 9 (16 cores)");
-    expect(html).toContain("Stage: embed.image · Warm model: siglip-base");
+    expect(html).toContain("Running embed.image · In memory: siglip-base");
     expect(html).toContain("18.5 items/s");
     expect(html).toContain("12.3 items/s");
     expect(html).toContain(`data-action="toggle-node" data-id="node_local" checked`);
