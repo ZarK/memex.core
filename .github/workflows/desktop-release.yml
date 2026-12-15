@@ -602,8 +602,9 @@ jobs:
                 -e SMOKE_EXPECT="$EXPECT" \
                 -e SMOKE_TIMEOUT="$TIMEOUT" \
                 fedora:latest bash -euo pipefail -c '
-                  dnf install -y -q xorg-x11-server-Xvfb dbus-daemon dbus-x11 alsa-lib mesa-libGBM "$RPM_FILE"
-                  entry=$(rpm -qlp "$RPM_FILE" | grep "\.desktop$" | head -1)
+                  dnf install -y -q xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon dbus-x11 alsa-lib mesa-libgbm "$RPM_FILE"
+                  rpm_list=$(rpm -qlp "$RPM_FILE")
+                  entry=$(printf "%s\n" "$rpm_list" | grep "\.desktop$" | head -1)
                   cat "$entry"
                   grep -q -- "--ozone-platform-hint=auto" "$entry"
                   grep -qE "^StartupWMClass=memex-" "$entry"
@@ -632,7 +633,7 @@ jobs:
                   -e SMOKE_EXPECT="$EXPECT" \
                   -e SMOKE_TIMEOUT="$TIMEOUT" \
                   archlinux:latest bash -euo pipefail -c '
-                    pacman -Sy --noconfirm --needed xorg-server-xvfb dbus alsa-lib
+                    pacman -Sy --noconfirm --needed xorg-server-xvfb xorg-xauth dbus alsa-lib mesa
                     pacman -U --noconfirm "$PKG_FILE"
                     entry=$(find /usr/share/applications -maxdepth 1 -name "memex-*.desktop" | head -1)
                     cat "$entry"
@@ -655,8 +656,9 @@ jobs:
                 # Official archlinux:latest container image is x86_64-only; verify .PKGINFO and packaged layout for aarch64.
                 tar --zstd -xOf "$pkg" .PKGINFO | tee "$work/PKGINFO"
                 grep -q '^arch = aarch64$' "$work/PKGINFO"
-                tar --zstd -tf "$pkg" | grep -q '^opt/memex/'
-                desktop_member=$(tar --zstd -tf "$pkg" | grep '\.desktop$' | head -1)
+                pkg_files=$(tar --zstd -tf "$pkg")
+                printf '%s\n' "$pkg_files" | grep -q '^opt/memex/'
+                desktop_member=$(printf '%s\n' "$pkg_files" | grep '\.desktop$' | head -1)
                 tar --zstd -xOf "$pkg" "$desktop_member" | tee "$work/pacman-desktop"
                 grep -q -- '--ozone-platform-hint=auto' "$work/pacman-desktop"
                 grep -qE '^StartupWMClass=memex-' "$work/pacman-desktop"

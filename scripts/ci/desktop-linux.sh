@@ -83,8 +83,10 @@ MEMEX_HELLO_ROOT="$out/shim" "$shim" about --json
 run deb "$program"
 
 step "Check rpm, pacman .pkg.tar.zst, and PKGBUILD contents"
-rpm -qlp "$rpm" | grep -q '^/opt/memex/hello/memex-hello$'
-tar --zstd -tf "$pkg" | grep -q '^opt/memex/hello/memex-hello$'
+rpm_files=$(rpm -qlp "$rpm")
+printf '%s\n' "$rpm_files" | grep -q '^/opt/memex/hello/memex-hello$'
+pkg_files=$(tar --zstd -tf "$pkg")
+printf '%s\n' "$pkg_files" | grep -q '^opt/memex/hello/memex-hello$'
 grep -q '^pkgname=memex-hello-bin$' release/PKGBUILD
 
 step "The AppImage (it runs from its own mount; its record names the AppImage and has no MCP command)"
