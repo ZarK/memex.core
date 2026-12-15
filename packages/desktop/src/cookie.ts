@@ -1,5 +1,8 @@
 /** The token of a launch: 32 random bytes in base64url without padding (contracts/surfaces.md, Token). */
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
+/** A paired remote gateway device token: base64url secret, at least 32 characters. */
+const REMOTE_TOKEN = /^[A-Za-z0-9_-]{32,256}$/;
+const APP_ID = /^[a-z][a-z0-9]*$/;
 
 /** The cookie of the app's UI: memex_<app>_token (contracts/surfaces.md). */
 export function cookieName(app: string): string {
@@ -9,6 +12,11 @@ export function cookieName(app: string): string {
 /** Whether a string has the form of a launch token. */
 export function isLaunchToken(value: string): boolean {
   return TOKEN.test(value);
+}
+
+/** Whether a string has the form of a paired remote gateway token. */
+export function isRemoteToken(value: string): boolean {
+  return REMOTE_TOKEN.test(value);
 }
 
 function duration(ms: number): string {
@@ -96,4 +104,40 @@ export function tokenCookieDetails(app: string, url: string, token: string): {
 } {
   if (!isLaunchToken(token)) throw new Error("The token file does not hold a launch token.");
   return { url, name: cookieName(app), value: token, path: "/", httpOnly: true, secure: false, sameSite: "strict" };
+}
+
+/**
+ * The details for session.cookies.set() against a paired remote HTTPS gateway:
+ * HttpOnly, Secure, SameSite=Strict, Path=/<app>/.
+ */
+export function remoteTokenCookieDetails(app: string, gatewayUrl: string, token: string): {
+  url: string;
+  name: string;
+  value: string;
+  path: string;
+  httpOnly: true;
+  secure: true;
+  sameSite: "strict";
+} {
+  if (!APP_ID.test(app)) throw new Error(`Invalid app id for remote cookie: ${app}`);
+  if (!isRemoteToken(token)) throw new Error("The paired credential does not hold a valid remote token.");
+  let parsed: URL;
+  try {
+    parsed = new URL(gatewayUrl);
+  } catch {
+    throw new Error(`Invalid remote gateway URL: ${gatewayUrl}`);
+  }
+  const expectedPath = `/${app}/`;
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.pathname !== expectedPath || parsed.search !== "" || parsed.hash !== "") {
+    throw new Error(`Remote gateway URL must be https://<host>/<app>/: ${gatewayUrl}`);
+  }
+  return {
+    url: `${parsed.origin}${expectedPath}`,
+    name: cookieName(app),
+    value: token,
+    path: expectedPath,
+    httpOnly: true,
+    secure: true,
+    sameSite: "strict",
+  };
 }

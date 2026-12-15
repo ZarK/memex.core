@@ -130,6 +130,67 @@ export function isAllowedAppUrl(url: string, port: number): boolean {
   return parsed.protocol === "http:" && parsed.hostname === "127.0.0.1" && parsed.port === String(port) && !parsed.username && !parsed.password;
 }
 
+export interface ParsedRemoteGatewayUrl {
+  /** Normalized base URL: https://<host>(:<port>)?/<app>/ */
+  url: string;
+  origin: string;
+  host: string;
+  hostname: string;
+  port: number;
+  /** Always /<app>/ */
+  pathPrefix: string;
+}
+
+/**
+ * Validates and normalizes a paired remote gateway URL: https://<host>(:<port>)?/<app>/
+ * with no credentials, query string, or fragment. Returns null when invalid.
+ */
+export function parseRemoteGatewayUrl(value: string, expectedApp: string): ParsedRemoteGatewayUrl | null {
+  if (!APP_ID.test(expectedApp)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (parsed.username || parsed.password) return null;
+  if (!parsed.hostname) return null;
+  if (parsed.search !== "" || parsed.hash !== "") return null;
+  const expectedPrefix = `/${expectedApp}`;
+  if (parsed.pathname !== expectedPrefix && parsed.pathname !== `${expectedPrefix}/`) return null;
+  const port = parsed.port === "" ? 443 : Number(parsed.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const pathPrefix = `${expectedPrefix}/`;
+  return {
+    url: `${parsed.origin}${pathPrefix}`,
+    origin: parsed.origin,
+    host: parsed.host,
+    hostname: parsed.hostname.replace(/^\[|\]$/g, ""),
+    port,
+    pathPrefix,
+  };
+}
+
+/**
+ * Whether a URL is a page of a paired remote gateway app: same https origin and path under /<app>/.
+ * Refuses sibling apps on the same gateway host, other origins, plain http, and URLs with credentials.
+ */
+export function isAllowedRemoteAppUrl(url: string, gatewayUrl: string, expectedApp: string): boolean {
+  const gateway = parseRemoteGatewayUrl(gatewayUrl, expectedApp);
+  if (!gateway) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" || parsed.origin !== gateway.origin) return false;
+  if (parsed.username || parsed.password) return false;
+  const prefixNoSlash = `/${expectedApp}`;
+  return parsed.pathname === prefixNoSlash || parsed.pathname.startsWith(gateway.pathPrefix);
+}
+
 /** Whether a link may open in the user's browser: https only, no user name, never a loopback host. */
 export function isAllowedExternalUrl(url: string): boolean {
   let parsed: URL;

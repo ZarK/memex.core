@@ -30,15 +30,18 @@ What the shell does:
 | Single instance | Electron's single-instance lock in that profile. A second start focuses the first window and quits with exit code 0. |
 | Servers | `node`: a JavaScript entry in an Electron utility process. `exec`: a program (for example a .NET engine) as a child process with no shell. The shell sets `MEMEX_DESKTOP_APP`, `MEMEX_DESKTOP_EXECUTABLE`, `MEMEX_DESKTOP_CLI` and `MEMEX_DESKTOP_STOP`. |
 | Ready line | The server writes `MEMEX_READY {"app","url","tokenFile"}` on standard output when it listens. The URL must be `http://127.0.0.1:<port>` with no path; the token file must be `<state>/token` and newer than this launch. The token is never on the line. Without a ready line in 60 seconds (`readyTimeoutMs`), the crash screen shows. |
-| Token cookie | `memex_<app>_token`, HttpOnly, SameSite=Strict, Path=/, set for the server's URL before the window loads it (contracts/surfaces.md, Token). A new token after each restart. |
-| Sandbox | `app.enableSandbox()`, context isolation, no Node.js in pages, no webview. Pages can navigate only within the app's own server; https links open in the browser; other links and new windows are refused. Every permission request is denied unless the app lists it in `permissions`. |
+| Token cookie | `memex_<app>_token`, HttpOnly, SameSite=Strict, `Path=/` locally or `Secure; Path=/<app>/` against a paired remote HTTPS gateway, set before the window loads the UI. |
+| Remote gateway | Optional `<state>/remote-connection.json` (`memex.remote-connection/1`) stores a paired `https://<host>:<port>/<app>/` gateway URL, optional TLS 1.3 SHA-256 certificate pin, `safeStorage`-encrypted device token, and machine metadata (friendly name, LAN/VPN IPs, hardware summary, item count, `lastConnectedAt`). In remote mode the shell skips spawning the local server, verifies `/health` over TLS 1.3, and isolates navigation to the paired origin and `/<app>/` prefix. `browseMdnsGateways()` starts mDNS discovery only on demand while a picker is open. |
+| Reconnect page | When a paired remote computer is unreachable, the shell shows `memex-shell://app/reconnect` with the machine's friendly name, last-known IPs, `/<app>/` path, hardware summary, item count, last-seen time, failure reason, 10-second background retry, `Try again`, `Change connection…`, and `Use local library…` (which switches to local mode without removing the saved pairing). |
+| Folder picker | Local loopback pages (`http://127.0.0.1:<port>`) get `window.memexDesktop.pickFolder({ title? })`, which invokes Electron `dialog.showOpenDialog` attached to the parent window (`openDirectory`, `createDirectory`) only after main-process origin and main-frame verification. |
+| Sandbox | `app.enableSandbox()`, context isolation, no Node.js in pages, no webview. Pages can navigate only within the app's own server (or paired remote `/<app>/` prefix); https links open in the browser; other links and new windows are refused. Every permission request is denied unless the app lists it in `permissions`. |
 | Crash screen | When the server exits on its own, or fails before it is ready, or the page process stops: what happened, the exit code, the last 40 lines of output, the log file, and Restart and Quit. |
 | About | Help > About (the app menu on macOS): version, license, Electron, Chromium and Node.js, and every component in `notices.json` (from `memex-licenses notices`), with a button that opens the notices folder. |
 | Updates | With the `updates` option: the app checks its repository's releases, downloads an update and installs it when the app quits (see Updates). |
 | Quit | The shell asks the server to stop (a message to a utility process; standard input closes for a program), waits up to 5 seconds, then ends it. |
 | Log | `<logs>/desktop.log`: each step, and every line the server writes. |
 
-The shell's own pages (starting, crash, About) are served from memory on `memex-shell://app/` with a strict content security policy. Only those pages get the Restart, Quit and notices actions.
+The shell's own pages (starting, crash, reconnect, About) are served from memory on `memex-shell://app/` with a strict content security policy. Only those pages get the shell actions, and only local loopback app pages get `memexDesktop.pickFolder`.
 
 ## The server
 
