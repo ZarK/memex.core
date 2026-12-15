@@ -792,4 +792,164 @@ describe("custom elements focus and pairing card preservation", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("handles two-step remove clicks, countdown expiry, error surfacing, and dashboard composition", async () => {
+    (globalThis as Record<string, unknown>).HTMLElement = MockNode;
+    (globalThis as Record<string, unknown>).document = {
+      createElement: (tag: string) => new MockNode(tag),
+    };
+    vi.resetModules();
+    const { NodeUiApi: FreshNodeUiApi } = await import("../src/api.js");
+    const { MemexNodeNetwork, MemexNodePool, MemexNodeDashboard, defineMemexNodeElements } = await import("../src/elements.js");
+
+    let network = sampleNetwork();
+    let nodes = sampleNodes();
+    let failNextCancel = true;
+    let failRefresh = false;
+
+    const api = new FreshNodeUiApi("/api/node", async (input, init) => {
+      const url = String(input).replace("/api/node", "");
+      const method = init?.method ?? "GET";
+      if (failRefresh && method === "GET") {
+        return new Response(JSON.stringify({ error: { code: "unavailable", message: "Node offline.", hint: "Start Memex Node." } }), { status: 503 });
+      }
+      if (method === "GET" && url === "/v1/network") return new Response(JSON.stringify(network));
+      if (method === "DELETE" && url === "/v1/network/devices/dev_1") {
+        network = { ...network, pairedDevices: [] };
+        return new Response("{}");
+      }
+      if (method === "POST" && url === "/v1/network/pair") {
+        return new Response(JSON.stringify(samplePairing({ expiresAt: new Date(Date.now() + 2_000).toISOString() })));
+      }
+      if (method === "DELETE" && url === "/v1/network/pair") {
+        if (failNextCancel) {
+          failNextCancel = false;
+          return new Response(JSON.stringify({ error: { code: "busy", message: "Could not close pairing." } }), { status: 500 });
+        }
+        return new Response("{}");
+      }
+      if (method === "GET" && url === "/v1/nodes") return new Response(JSON.stringify({ items: nodes }));
+      if (method === "DELETE" && url === "/v1/nodes/node_remote") {
+        nodes = nodes.filter((n) => n.id !== "node_remote");
+        return new Response("{}");
+      }
+      if (method === "GET" && url === "/v1/status") return new Response(JSON.stringify(sampleStatus()));
+      if (method === "GET" && url === "/v1/queue") return new Response(JSON.stringify(sampleQueue()));
+      return new Response("{}", { status: 404 });
+    });
+
+    // Two-step device removal via real click events
+    const netEl = new MemexNodeNetwork();
+    netEl.setAttribute("poll-ms", "0");
+    netEl.api = api;
+    netEl.connectedCallback();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const shadow = netEl.shadowRoot as unknown as MockShadowRoot;
+    const viewDiv = shadow.children[1]!;
+    const pairingSlot = shadow.children[2]!;
+
+    shadow.dispatch("click", { target: viewDiv.querySelector(`[data-action="ask-remove-device"][data-id="dev_1"]`)! });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(network.pairedDevices).toHaveLength(1);
+    expect(viewDiv.innerHTML).toContain(`data-action="remove-device"`);
+
+    shadow.dispatch("click", { target: viewDiv.querySelector(`[data-action="remove-device"][data-id="dev_1"]`)! });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(network.pairedDevices).toHaveLength(0);
+    expect(viewDiv.innerHTML).toContain("No paired devices.");
+
+    // Pairing countdown expiry and truthful error surfacing on cancel/copy/refresh failure
+    vi.useFakeTimers();
+    try {
+      shadow.dispatch("click", { target: viewDiv.querySelector(`[data-action="pair-device"]`)! });
+      await vi.advanceTimersByTimeAsync(10);
+      const countdown = pairingSlot.querySelector("[data-pairing-countdown]")!;
+      expect(countdown.dataset.expired).toBe("false");
+
+      // Advance past the 2-second expiry and confirm in-place update + expired flag
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(countdown.textContent).toBe("Expired");
+      expect(countdown.dataset.expired).toBe("true");
+
+      // Clipboard unavailable must surface an error and NOT mark the button "Copied"
+      const copyBtn = pairingSlot.querySelector(`[data-action="copy-pairing-link"]`)!;
+      copyBtn.textContent = "Copy pairing link";
+      shadow.dispatch("click", { target: copyBtn });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(copyBtn.textContent).toBe("Copy pairing link");
+      expect(viewDiv.innerHTML).toContain("Clipboard access is unavailable");
+
+      // Failed cancelPairing must surface an error and keep the pairing card open
+      shadow.dispatch("click", { target: pairingSlot.querySelector(`[data-action="close-pairing"]`)! });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(viewDiv.innerHTML).toContain("Could not close pairing.");
+      expect(pairingSlot.innerHTML).toContain("AB12-CD34");
+
+      // Non-2xx refresh error surfaces message and hint
+      failRefresh = true;
+      await netEl.refresh();
+      expect(viewDiv.innerHTML).toContain("Node offline. Start Memex Node.");
+      failRefresh = false;
+    } finally {
+      vi.useRealTimers();
+      netEl.disconnectedCallback();
+    }
+
+    // Two-step remote node removal via real click events
+    const poolEl = new MemexNodePool();
+    poolEl.setAttribute("poll-ms", "0");
+    poolEl.api = api;
+    poolEl.connectedCallback();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const poolShadow = poolEl.shadowRoot as unknown as MockShadowRoot;
+    const poolView = poolShadow.children[1]!;
+
+    poolShadow.dispatch("click", { target: poolView.querySelector(`[data-action="ask-remove-node"][data-id="node_remote"]`)! });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(nodes.some((n) => n.id === "node_remote")).toBe(true);
+    poolShadow.dispatch("click", { target: poolView.querySelector(`[data-action="remove-node"][data-id="node_remote"]`)! });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(nodes.some((n) => n.id === "node_remote")).toBe(false);
+    poolEl.disconnectedCallback();
+
+    // Dashboard mounts all five child elements and forwards attributes and api
+    const dashboard = new MemexNodeDashboard();
+    dashboard.setAttribute("base", "/custom/node");
+    dashboard.setAttribute("app", "photos");
+    dashboard.setAttribute("poll-ms", "0");
+    dashboard.api = api;
+    dashboard.connectedCallback();
+    const dashShadow = dashboard.shadowRoot as unknown as MockShadowRoot;
+    const mountedTags = dashShadow.children.slice(1).map((panel) => panel.children[0]!.tagName);
+    expect(mountedTags).toEqual([
+      "MEMEX-NODE-POOL",
+      "MEMEX-NODE-NETWORK",
+      "MEMEX-NODE-PACKS",
+      "MEMEX-NODE-LOCATION",
+      "MEMEX-NODE-BACKENDS",
+    ]);
+    const packsChild = dashShadow.children[3]!.children[0]!;
+    expect(packsChild.getAttribute("base")).toBe("/custom/node");
+    expect(packsChild.getAttribute("app")).toBe("photos");
+    expect(packsChild.getAttribute("poll-ms")).toBe("0");
+
+    // defineMemexNodeElements registers all six custom elements once
+    const defined = new Map<string, unknown>();
+    const fakeRegistry = {
+      get: (name: string) => defined.get(name),
+      define: (name: string, ctor: unknown) => {
+        defined.set(name, ctor);
+      },
+    } as unknown as CustomElementRegistry;
+    defineMemexNodeElements(fakeRegistry);
+    defineMemexNodeElements(fakeRegistry);
+    expect([...defined.keys()]).toEqual([
+      "memex-node-packs",
+      "memex-node-backends",
+      "memex-node-location",
+      "memex-node-network",
+      "memex-node-pool",
+      "memex-node-dashboard",
+    ]);
+  });
 });

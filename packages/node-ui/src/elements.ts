@@ -38,8 +38,14 @@ const cssEscape = (value: string): string =>
     ? globalThis.CSS.escape(value)
     : value.replace(/["\\]/g, "\\$&");
 
-const message = (error: unknown) =>
-  error instanceof NodeUiError ? [error.message, error.hint].filter(Boolean).join(" ") : "Memex Node does not answer.";
+const message = (error: unknown) => {
+  if (error instanceof NodeUiError) return [error.message, error.hint].filter(Boolean).join(" ");
+  if (error instanceof Error && error.name === "NodeUiError") {
+    const hint = (error as { hint?: string }).hint;
+    return [error.message, hint].filter(Boolean).join(" ");
+  }
+  return "Memex Node does not answer.";
+};
 
 /** A field or button across a redraw: its name in a form, or its data attributes in a row. */
 function keyOf(element: Element): string {
@@ -68,6 +74,9 @@ abstract class NodeElement extends BaseHtmlElement {
   #rendered = "";
   #pairing: PairingSession | null = null;
   #submittedForm: string | null = null;
+  #generation = 0;
+  #acting = false;
+  protected defaultPollMs = POLL_MS;
   readonly #view: HTMLElement;
   readonly #pairingSlot: HTMLElement;
 
@@ -133,7 +142,7 @@ abstract class NodeElement extends BaseHtmlElement {
       const parsed = Number(raw);
       if (Number.isFinite(parsed) && parsed >= 0) return parsed;
     }
-    return POLL_MS;
+    return this.defaultPollMs;
   }
 
   protected abstract load(): Promise<void>;
@@ -184,14 +193,19 @@ abstract class NodeElement extends BaseHtmlElement {
   protected async handlePairingAction(action: string, control: HTMLElement): Promise<boolean> {
     if (action === "copy-pairing-link") {
       const link = control.dataset.link ?? this.#pairing?.link ?? "";
-      if (link && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(link).catch(() => {});
+      if (!link || typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+        throw new NodeUiError(0, "clipboard_unavailable", "Clipboard access is unavailable in this browser.");
+      }
+      try {
+        await navigator.clipboard.writeText(link);
+      } catch {
+        throw new NodeUiError(0, "clipboard_failed", "Could not copy the pairing link.");
       }
       control.textContent = "Copied";
       return true;
     }
     if (action === "close-pairing") {
-      await this.client.cancelPairing().catch(() => {});
+      await this.client.cancelPairing();
       this.showPairing(null);
       return true;
     }
@@ -199,6 +213,8 @@ abstract class NodeElement extends BaseHtmlElement {
   }
 
   #schedulePoll(): void {
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
     const interval = this.pollIntervalMs();
     if (interval > 0 && this.busy() && this.isConnected) {
       this.#timer = setTimeout(() => void this.#poll(), interval);
@@ -207,25 +223,42 @@ abstract class NodeElement extends BaseHtmlElement {
 
   async #act(work: () => Promise<void>): Promise<void> {
     clearTimeout(this.#timer);
+    this.#timer = undefined;
+    const generation = ++this.#generation;
+    this.#acting = true;
     this.showError(null);
     try {
       await work();
     } catch (error) {
+      if (generation !== this.#generation) return;
       this.showError(message(error));
       // A step may have worked before the one that failed, so the view shows what is true now.
       await this.load().catch(() => {});
+    } finally {
+      if (generation === this.#generation) this.#acting = false;
     }
+    if (generation !== this.#generation) return;
     this.render();
     this.#schedulePoll();
   }
 
   async #poll(): Promise<void> {
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+    if (this.#acting) {
+      this.#schedulePoll();
+      return;
+    }
+    const generation = ++this.#generation;
     try {
       await this.load();
+      if (generation !== this.#generation) return;
       this.showError(null);
     } catch (error) {
+      if (generation !== this.#generation) return;
       this.showError(message(error));
     }
+    if (generation !== this.#generation) return;
     this.render();
     this.#schedulePoll();
   }
@@ -512,18 +545,10 @@ export class MemexNodeLocation extends NodeElement {
  * paired device management, pause controls, remote compute sharing, and sign-in autostart.
  */
 export class MemexNodeNetwork extends NodeElement {
+  protected override defaultPollMs = STATUS_POLL_MS;
   #network: NetworkSettings | null = null;
   #error: string | null = null;
   #confirmingDevice: string | null = null;
-
-  protected override pollIntervalMs(): number {
-    const raw = this.getAttribute("poll-ms");
-    if (raw !== null) {
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-    }
-    return STATUS_POLL_MS;
-  }
 
   protected async load(): Promise<void> {
     this.#network = await this.client.network();
@@ -618,20 +643,12 @@ export class MemexNodeNetwork extends NodeElement {
  * metrics, combined pool speed, live queue/apps/packs/backends summary, and Node pairing.
  */
 export class MemexNodePool extends NodeElement {
+  protected override defaultPollMs = STATUS_POLL_MS;
   #nodes: ComputeNode[] = [];
   #status: NodeStatus | null = null;
   #queue: NodeQueue | null = null;
   #error: string | null = null;
   #confirmingNode: string | null = null;
-
-  protected override pollIntervalMs(): number {
-    const raw = this.getAttribute("poll-ms");
-    if (raw !== null) {
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-    }
-    return STATUS_POLL_MS;
-  }
 
   protected async load(): Promise<void> {
     [this.#nodes, this.#status, this.#queue] = await Promise.all([
