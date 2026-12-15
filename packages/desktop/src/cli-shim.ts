@@ -17,7 +17,7 @@ import path from "node:path";
  */
 export interface CliShimOptions {
   app: string;
-  /** The file name of the program: "Memex Photos.exe" on Windows, "Memex Photos" on macOS, "memex-photos" on Linux. */
+  /** The file name of the program: "MemexPhotos.exe" on Windows, "MemexPhotos" on macOS, "memex-photos" on Linux. */
   executableName: string;
   /** The CLI module inside the app archive, relative to app.asar, for example "cli.mjs". */
   cliEntry: string;
@@ -34,9 +34,10 @@ function check(options: CliShimOptions): void {
   }
 }
 
-/** The shim's file name on a platform. */
+/** The shim's file name on a platform ("memex" / "memex.exe" for home, "memex-<app>" otherwise). */
 export function cliShimName(app: string, platform: string = process.platform): string {
-  return platform === "win32" ? `memex-${app}.exe` : `memex-${app}`;
+  const base = app === "home" ? "memex" : `memex-${app}`;
+  return platform === "win32" ? `${base}.exe` : base;
 }
 
 /**
@@ -283,7 +284,7 @@ static class MemexCliShim {
 export function findWindowsCsc(env: Readonly<Record<string, string | undefined>> = process.env): string | undefined {
   const windows = env.WINDIR || env.SystemRoot;
   if (!windows) return undefined;
-  for (const framework of ["Framework64", "Framework"]) {
+  for (const framework of ["FrameworkArm64", "Framework64", "Framework"]) {
     const file = path.join(windows, "Microsoft.NET", framework, "v4.0.30319", "csc.exe");
     if (existsSync(file)) return file;
   }

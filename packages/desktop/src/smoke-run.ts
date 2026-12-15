@@ -1,12 +1,15 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { parseBuildArch, type BuildArch } from "./builder.js";
 import { SMOKE_ENV, SMOKE_EXPECT_ENV, type SmokeResult } from "./smoke.js";
 
 export interface SmokeRunOptions {
   /** The app's program: the installed .exe, the program in Contents/MacOS of the .app, or the Linux program. */
   program: string;
   args?: string[];
+  /** Target CPU architecture ("x64" or "arm64"). On Apple silicon macOS, "x64" launches under /usr/bin/arch -x86_64. */
+  arch?: BuildArch | string;
   /** An empty folder for the results. */
   out: string;
   /** How long the app may take to show its first page. Defaults to 180 seconds. */
@@ -23,6 +26,21 @@ export interface SmokeRunResult {
   result: SmokeResult;
   exitCode: number | null;
   quit: boolean;
+}
+
+/** Resolves the command and arguments used to launch a smoke test binary (using `arch -x86_64` for x64 on Apple silicon). */
+export function smokeLaunchCommand(
+  program: string,
+  args: readonly string[] = [],
+  options: { arch?: BuildArch | string; platform?: string; hostArch?: string } = {},
+): { command: string; args: string[] } {
+  const platform = options.platform ?? process.platform;
+  const hostArch = options.hostArch ?? process.arch;
+  const targetArch = options.arch !== undefined ? parseBuildArch(options.arch) : undefined;
+  if (platform === "darwin" && targetArch === "x64" && hostArch === "arm64") {
+    return { command: "/usr/bin/arch", args: ["-x86_64", program, ...args] };
+  }
+  return { command: program, args: [...args] };
 }
 
 function killTree(pid: number): void {
@@ -49,10 +67,11 @@ export async function runSmoke(options: SmokeRunOptions): Promise<SmokeRunResult
   const out = path.resolve(options.out);
   if (!existsSync(options.program)) throw new Error(`The program is missing: ${options.program}`);
   if (existsSync(out) && readdirSync(out).length > 0) throw new Error(`The folder is not empty: ${out}`);
+  const launch = smokeLaunchCommand(options.program, options.args ?? [], { arch: options.arch });
   mkdirSync(out, { recursive: true });
   const resultFile = path.join(out, "result.json");
-  log(`Starting ${options.program} in smoke-test mode.`);
-  const child = spawn(options.program, options.args ?? [], {
+  log(`Starting ${launch.command}${launch.command !== options.program ? ` ${launch.args[0]} ${options.program}` : ""} in smoke-test mode.`);
+  const child = spawn(launch.command, launch.args, {
     env: { ...process.env, ...options.env, [SMOKE_ENV]: out, [SMOKE_EXPECT_ENV]: options.expect || undefined, ELECTRON_RUN_AS_NODE: undefined },
     stdio: ["ignore", "inherit", "inherit"],
     detached: process.platform !== "win32",

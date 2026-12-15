@@ -292,15 +292,19 @@ describe("open", () => {
 });
 
 describe("builder config", () => {
-  it("builds per-user NSIS, an arm64 dmg, AppImage and deb, with to.memex.<app>", () => {
+  it("builds per-user NSIS, dmg, and all four Linux formats across x64 and arm64 with zero-space paths", () => {
     const config = builderConfig({ app: "photos", productName: "Memex Photos", files: ["main.mjs"], notices: "build/notices", cliShims: "build/cli-shims" }) as Record<string, any>;
     expect(config.appId).toBe("to.memex.photos");
     expect(config.files).toEqual(["main.mjs", "!**/*.map"]);
     expect(config.publish).toBeNull();
-    expect(config.nsis).toMatchObject({ oneClick: false, perMachine: false, allowElevation: false, deleteAppDataOnUninstall: false });
-    expect(config.win.target).toEqual([{ target: "nsis", arch: ["x64"] }]);
+    expect(config.nsis).toMatchObject({ oneClick: false, perMachine: false, allowElevation: false, deleteAppDataOnUninstall: false, shortcutName: "Memex Photos" });
+    expect(String(config.nsis.include)).toMatch(/installer\.nsh$/);
+    expect(config.win.executableName).toBe("MemexPhotos");
+    expect(config.win.target).toEqual([{ target: "nsis", arch: ["x64", "arm64"] }]);
     expect(config.win.artifactName).toBe("Memex.Photos-${version}-windows-${arch}.${ext}");
-    expect(config.mac.target).toEqual([{ target: "dmg", arch: ["arm64"] }]);
+    expect(config.mac.executableName).toBe("MemexPhotos");
+    expect(config.mac.extendInfo).toEqual({ CFBundleDisplayName: "Memex Photos" });
+    expect(config.mac.target).toEqual([{ target: "dmg", arch: ["arm64", "x64"] }]);
     // Ad-hoc until a Developer ID is chosen: Apple silicon stops a bundle whose fuses changed after its signature.
     // The hardened runtime always; an ad-hoc signature also turns library validation off, and nothing allows DYLD_ variables.
     expect(config.mac).toMatchObject({ identity: "-", hardenedRuntime: true });
@@ -315,16 +319,20 @@ describe("builder config", () => {
     expect(signedText).toContain("<key>com.apple.security.cs.allow-jit</key>");
     expect(signedText).not.toContain("<key>com.apple.security.cs.disable-library-validation</key>");
     expect(signedText).not.toContain("<key>com.apple.security.cs.allow-dyld-environment-variables</key>");
-    expect(config.linux.target.map((t: { target: string }) => t.target)).toEqual(["AppImage", "deb"]);
+    expect(config.linux.target.map((t: { target: string }) => t.target)).toEqual(["AppImage", "deb", "rpm", "pacman"]);
     expect(config.linux.executableName).toBe("memex-photos");
+    expect(config.linux.executableArgs).toEqual(["--ozone-platform-hint=auto"]);
+    expect(config.linux.desktop.entry.StartupWMClass).toBe("memex-photos");
     expect(config.extraResources).toEqual([{ from: "build/notices", to: "notices", filter: ["**/*"] }]);
     expect(config.win.extraResources).toEqual([{ from: "build/cli-shims/win32", to: "bin", filter: ["memex-photos.exe"] }]);
     expect(config.linux.extraResources).toEqual([{ from: "build/cli-shims/linux", to: "bin", filter: ["memex-photos"] }]);
     expect(config.electronFuses).toMatchObject({ runAsNode: false, onlyLoadAppFromAsar: true, enableNodeOptionsEnvironmentVariable: false });
     expect((builderConfig({ app: "photos", productName: "Memex Photos", files: [], runAsNode: true }) as Record<string, any>).electronFuses.runAsNode).toBe(true);
-    expect(executableName({ app: "photos", productName: "Memex Photos" }, "win32")).toBe("Memex Photos.exe");
+    expect(executableName({ app: "photos", productName: "Memex Photos" }, "win32")).toBe("MemexPhotos.exe");
+    expect(executableName({ app: "photos", productName: "Memex Photos" }, "darwin")).toBe("MemexPhotos");
+    expect(executableName({ app: "photos", productName: "Memex Photos" }, "linux")).toBe("memex-photos");
     const deb = builderConfig({ app: "photos", productName: "Memex Photos", files: [], homepage: "https://example.org/photos", maintainer: "Example Maintainer <maintainer@example.org>" }) as Record<string, any>;
-    expect(deb.extraMetadata).toEqual({ homepage: "https://example.org/photos" });
+    expect(deb.extraMetadata).toEqual({ homepage: "https://example.org/photos", desktopName: "memex-photos.desktop" });
     expect(deb.linux.maintainer).toBe("Example Maintainer <maintainer@example.org>");
     expect(() => builderConfig({ app: "Photos", productName: "x", files: [] })).toThrow();
   });
