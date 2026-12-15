@@ -1,0 +1,586 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import {
+  DESKTOP_TARGETS,
+  LINUX_FORMATS,
+  WAYLAND_OZONE_FLAG,
+  appFolderName,
+  builderConfig,
+  executableName,
+  installPaths,
+  linuxAfterInstallScript,
+  linuxAfterRemoveScript,
+  linuxAppArmorProfile,
+  macAppBundleName,
+  nsisInstallerScript,
+  parseBuildArch,
+  parseDesktopTarget,
+  rewriteLinuxFpmOptions,
+} from "../src/builder.js";
+import { cliShimName, unixCliShim, windowsCliLauncherSource } from "../src/cli-shim.js";
+import { electronExecutablePath } from "../src/fetch-electron.js";
+import { packagedInstallDirectory } from "../src/home.js";
+import { resolvePackTarget } from "../src/pack.js";
+import {
+  RUNNER_PROFILES,
+  artifactPattern,
+  checkUpdateFiles,
+  generatePkgbuild,
+  hashFileSync,
+  mergeBuilderChecksums,
+  mergeUpdateFiles,
+  normalizeLinuxArtifactNames,
+  resolveRunnerProfile,
+  updateFileName,
+  writeChecksums,
+  writePkgbuild,
+} from "../src/release.js";
+import { serviceTarget } from "../src/services.js";
+import { smokeLaunchCommand } from "../src/smoke-run.js";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+
+describe("zero-space installation paths", () => {
+  it("computes zero-space Windows, macOS, and Linux paths for standard apps and home", () => {
+    expect(installPaths({ app: "photos" })).toEqual({
+      folder: "Photos",
+      windowsInstallDir: "%LOCALAPPDATA%\\Memex\\Programs\\Photos",
+      windowsNsisInstallDir: "$LOCALAPPDATA\\Memex\\Programs\\Photos",
+      windowsExecutable: "MemexPhotos.exe",
+      macAppName: "MemexPhotos.app",
+      macInstallPath: "/Applications/MemexPhotos.app",
+      macExecutable: "MemexPhotos",
+      linuxInstallDir: "/opt/memex/photos",
+      linuxExecutable: "memex-photos",
+      linuxSymlink: "/usr/bin/memex-photos",
+      linuxWmClass: "memex-photos",
+    });
+
+    expect(installPaths({ app: "home" })).toEqual({
+      folder: "Home",
+      windowsInstallDir: "%LOCALAPPDATA%\\Memex\\Programs\\Home",
+      windowsNsisInstallDir: "$LOCALAPPDATA\\Memex\\Programs\\Home",
+      windowsExecutable: "Memex.exe",
+      macAppName: "Memex.app",
+      macInstallPath: "/Applications/Memex.app",
+      macExecutable: "Memex",
+      linuxInstallDir: "/opt/memex/home",
+      linuxExecutable: "memex",
+      linuxSymlink: "/usr/bin/memex",
+      linuxWmClass: "memex-home",
+    });
+
+    expect(appFolderName({ app: "codesessions" })).toBe("CodeSessions");
+    expect(macAppBundleName({ app: "codesessions" })).toBe("MemexCodeSessions.app");
+    expect(macAppBundleName({ app: "home" })).toBe("Memex.app");
+
+    // No spaces in any computed install path or executable name.
+    for (const app of ["photos", "home", "codesessions", "hello"]) {
+      const p = installPaths({ app });
+      for (const value of Object.values(p)) {
+        expect(value).not.toContain(" ");
+      }
+    }
+  });
+
+  it("generates per-user NSIS script with zero-space default install folder and conditional services hooks", () => {
+    const script = nsisInstallerScript({ app: "photos" });
+    expect(script).toContain('!define MEMEX_INSTALL_FOLDER "Photos"');
+    expect(script).toContain('StrCpy $INSTDIR "$LOCALAPPDATA\\Memex\\Programs\\${MEMEX_INSTALL_FOLDER}"');
+    expect(script).toContain("!insertmacro GetDParameter $R0");
+    expect(script).toContain('${if} ${FileExists} "$INSTDIR\\resources\\services\\services.json"');
+
+    const config = builderConfig({ app: "photos", productName: "Memex Photos", files: ["main.mjs"] }) as Record<string, any>;
+    expect(config.nsis).toMatchObject({
+      oneClick: false,
+      perMachine: false,
+      allowElevation: false,
+      shortcutName: "Memex Photos",
+    });
+    expect(config.mac).toMatchObject({
+      executableName: "MemexPhotos",
+      extendInfo: { CFBundleDisplayName: "Memex Photos" },
+    });
+
+    const homeConfig = builderConfig({ app: "home", productName: "Memex", files: ["main.mjs"], cliShims: "build/cli-shims" }) as Record<string, any>;
+    expect(homeConfig.win.executableName).toBe("Memex");
+    expect(homeConfig.mac.executableName).toBe("Memex");
+    expect(homeConfig.mac.extendInfo).toEqual({ CFBundleDisplayName: "Memex" });
+    expect(homeConfig.linux.executableName).toBe("memex");
+    expect(homeConfig.win.extraResources).toEqual([{ from: "build/cli-shims/win32", to: "bin", filter: ["memex.exe"] }]);
+    expect(homeConfig.linux.extraResources).toEqual([{ from: "build/cli-shims/linux", to: "bin", filter: ["memex"] }]);
+  });
+
+  it("names CLI shims and executables consistently for home and non-home apps", () => {
+    expect(cliShimName("home", "win32")).toBe("memex.exe");
+    expect(cliShimName("home", "linux")).toBe("memex");
+    expect(cliShimName("home", "darwin")).toBe("memex");
+    expect(cliShimName("photos", "win32")).toBe("memex-photos.exe");
+    expect(cliShimName("photos", "linux")).toBe("memex-photos");
+
+    expect(executableName({ app: "home", productName: "Memex" }, "win32")).toBe("Memex.exe");
+    expect(executableName({ app: "home", productName: "Memex" }, "darwin")).toBe("Memex");
+    expect(executableName({ app: "home", productName: "Memex" }, "linux")).toBe("memex");
+
+    expect(windowsCliLauncherSource({ app: "home", executableName: "Memex.exe", cliEntry: "cli.mjs" })).toContain('const string Program = "Memex.exe";');
+    expect(unixCliShim({ app: "home", executableName: "Memex", cliEntry: "cli.mjs" }, "darwin")).toContain('exec "$here/../../MacOS/Memex"');
+    expect(unixCliShim({ app: "home", executableName: "memex", cliEntry: "cli.mjs" }, "linux")).toContain('exec "$here/../../memex"');
+  });
+
+  it("resolves zero-space packaged install directories across platforms", () => {
+    expect(
+      packagedInstallDirectory({
+        packaged: true,
+        platform: "win32",
+        exePath: "C:\\Users\\ada\\AppData\\Local\\Memex\\Programs\\Photos\\MemexPhotos.exe",
+      }),
+    ).toBe("C:\\Users\\ada\\AppData\\Local\\Memex\\Programs\\Photos");
+    expect(
+      packagedInstallDirectory({
+        packaged: true,
+        platform: "darwin",
+        exePath: "/Applications/MemexPhotos.app/Contents/MacOS/MemexPhotos",
+      }),
+    ).toBe("/Applications/MemexPhotos.app");
+    expect(
+      packagedInstallDirectory({
+        packaged: true,
+        platform: "darwin",
+        exePath: "/Applications/Memex.app/Contents/MacOS/Memex",
+      }),
+    ).toBe("/Applications/Memex.app");
+    expect(
+      packagedInstallDirectory({
+        packaged: true,
+        platform: "linux",
+        exePath: "/opt/memex/photos/memex-photos",
+      }),
+    ).toBe("/opt/memex/photos");
+  });
+
+  it("rejects spaces, traversal, and invalid identifiers in install paths and builder options", () => {
+    expect(() => appFolderName({ app: "photos", installFolder: "Memex Photos" })).toThrow(/no spaces/);
+    expect(() => appFolderName({ app: "photos", installFolder: "../Photos" })).toThrow(/only ASCII letters/);
+    expect(() => builderConfig({ app: "photos", productName: "Memex Photos", installFolder: "Bad/Path", files: [] })).toThrow();
+    expect(() => builderConfig({ app: "photos", productName: "Memex Photos", linuxExecutableName: "memex photos", files: [] })).toThrow();
+    expect(() => builderConfig({ app: "photos", productName: "Memex Photos", linuxExecutableName: "../evil", files: [] })).toThrow();
+    expect(() => builderConfig({ app: "photos", productName: "Memex Photos", arch: "ia32" as never, files: [] })).toThrow(/Unsupported architecture/);
+    expect(() => builderConfig({ app: "photos", productName: "Memex Photos", arch: [], files: [] })).toThrow(/At least one/);
+    expect(() => builderConfig({ app: "photos", productName: "Memex Photos", linuxFormats: ["snap" as never], files: [] })).toThrow(/Unsupported Linux format/);
+    expect(() => builderConfig({ app: "photos", productName: "Memex Photos", linuxFormats: [], files: [] })).toThrow(/At least one Linux format/);
+  });
+});
+
+describe("six-architecture target matrix and four Linux formats", () => {
+  it("validates all six targets across builder, pack, services, and fetch-electron", () => {
+    expect(DESKTOP_TARGETS).toEqual(["win-x64", "win-arm64", "osx-arm64", "osx-x64", "linux-x64", "linux-arm64"]);
+    expect(LINUX_FORMATS).toEqual(["AppImage", "deb", "rpm", "pacman"]);
+
+    expect(parseDesktopTarget("win-x64")).toEqual({ target: "win-x64", platform: "win32", arch: "x64" });
+    expect(parseDesktopTarget("win-arm64")).toEqual({ target: "win-arm64", platform: "win32", arch: "arm64" });
+    expect(parseDesktopTarget("osx-arm64")).toEqual({ target: "osx-arm64", platform: "darwin", arch: "arm64" });
+    expect(parseDesktopTarget("osx-x64")).toEqual({ target: "osx-x64", platform: "darwin", arch: "x64" });
+    expect(parseDesktopTarget("linux-x64")).toEqual({ target: "linux-x64", platform: "linux", arch: "x64" });
+    expect(parseDesktopTarget("linux-arm64")).toEqual({ target: "linux-arm64", platform: "linux", arch: "arm64" });
+
+    for (const [platform, arch, expected] of [
+      ["win32", "x64", "win-x64"],
+      ["win32", "arm64", "win-arm64"],
+      ["darwin", "arm64", "osx-arm64"],
+      ["darwin", "x64", "osx-x64"],
+      ["linux", "x64", "linux-x64"],
+      ["linux", "arm64", "linux-arm64"],
+    ] as const) {
+      expect(serviceTarget(platform, arch)).toBe(expected);
+      expect(resolvePackTarget({ target: expected }, platform, arch)).toEqual({ target: expected, arch });
+    }
+
+    // Apple silicon macOS building osx-x64 cross-arch target is allowed.
+    expect(resolvePackTarget({ target: "osx-x64" }, "darwin", "arm64")).toEqual({ target: "osx-x64", arch: "x64" });
+    expect(resolvePackTarget({ arch: "x64" }, "darwin", "arm64")).toEqual({ target: "osx-x64", arch: "x64" });
+
+    // Negative: unsupported arches, targets, platforms, and mismatched target/host or target/arch fail loudly.
+    expect(() => parseBuildArch("ia32")).toThrow(/Unsupported architecture/);
+    expect(() => parseDesktopTarget("freebsd-x64")).toThrow(/Unsupported target/);
+    expect(() => parseDesktopTarget("win-ia32")).toThrow(/Unsupported target/);
+    expect(() => resolvePackTarget({ target: "win-x64" }, "linux", "x64")).toThrow(/requires win32/);
+    expect(() => resolvePackTarget({ target: "linux-x64", arch: "arm64" }, "linux", "x64")).toThrow(/disagrees/);
+    expect(() => electronExecutablePath("freebsd")).toThrow(/Unsupported Electron platform/);
+  });
+
+  it("narrows builderConfig cleanly to a single target arch when requested", () => {
+    const arm64 = builderConfig({ app: "photos", productName: "Memex Photos", files: ["main.mjs"], arch: "arm64" }) as Record<string, any>;
+    expect(arm64.win.target).toEqual([{ target: "nsis", arch: ["arm64"] }]);
+    expect(arm64.mac.target).toEqual([{ target: "dmg", arch: ["arm64"] }]);
+    expect(arm64.linux.target).toEqual([
+      { target: "AppImage", arch: ["arm64"] },
+      { target: "deb", arch: ["arm64"] },
+      { target: "rpm", arch: ["arm64"] },
+      { target: "pacman", arch: ["arm64"] },
+    ]);
+    expect(arm64.pacman).toMatchObject({
+      packageName: "memex-photos",
+      compression: "zstd",
+      artifactName: "Memex.Photos-${version}-linux-${arch}.pkg.tar.zst",
+    });
+    expect(arm64.rpm).toMatchObject({
+      packageName: "memex-photos",
+      artifactName: "Memex.Photos-${version}-linux-${arch}.rpm",
+    });
+  });
+
+  it("matches all six targets and all four Linux formats in artifactPattern and rejects invalid names", () => {
+    const pat = artifactPattern("Memex.Photos");
+    const valid = [
+      "Memex.Photos-1.2.3-windows-x64.exe",
+      "Memex.Photos-1.2.3-windows-arm64.exe",
+      "Memex.Photos-1.2.3-macos-arm64.dmg",
+      "Memex.Photos-1.2.3-macos-x64.dmg",
+      "Memex.Photos-1.2.3-linux-x64.AppImage",
+      "Memex.Photos-1.2.3-linux-arm64.AppImage",
+      "Memex.Photos-1.2.3-linux-x64.deb",
+      "Memex.Photos-1.2.3-linux-arm64.deb",
+      "Memex.Photos-1.2.3-linux-x64.rpm",
+      "Memex.Photos-1.2.3-linux-arm64.rpm",
+      "Memex.Photos-1.2.3-linux-x64.pkg.tar.zst",
+      "Memex.Photos-1.2.3-linux-arm64.pkg.tar.zst",
+      "Memex.Photos-1.2.3-rc.1-linux-arm64.pkg.tar.zst",
+    ];
+    for (const name of valid) expect(pat.test(name), name).toBe(true);
+
+    const invalid = [
+      "Memex.Photos-1.2.3-linux-x86_64.AppImage",
+      "Memex.Photos-1.2.3-linux-amd64.deb",
+      "Memex.Photos-1.2.3-linux-aarch64.rpm",
+      "Memex.Photos-1.2.3-linux-ia32.deb",
+      "Memex.Photos-1.2.3-freebsd-x64.deb",
+      "Memex.Photos-1.2.3-linux-x64.tar.gz",
+      "Memex.Photos-1.2.3-linux-x64.pacman",
+    ];
+    for (const name of invalid) expect(pat.test(name), name).toBe(false);
+    expect(() => artifactPattern("../bad")).toThrow(/artifact base/);
+  });
+
+  it("normalizes x86_64, amd64, and aarch64 across all four Linux formats and merges 6-target checksums", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "memex-six-targets-"));
+    const inputs: Array<[string, string]> = [
+      ["Memex.Photos-1.0.0-windows-x64.exe", "win-x64"],
+      ["Memex.Photos-1.0.0-windows-arm64.exe", "win-arm64"],
+      ["Memex.Photos-1.0.0-macos-arm64.dmg", "mac-arm64"],
+      ["Memex.Photos-1.0.0-macos-x64.dmg", "mac-x64"],
+      ["Memex.Photos-1.0.0-linux-x86_64.AppImage", "lin-x64-appimage"],
+      ["Memex.Photos-1.0.0-linux-amd64.deb", "lin-x64-deb"],
+      ["Memex.Photos-1.0.0-linux-x86_64.rpm", "lin-x64-rpm"],
+      ["Memex.Photos-1.0.0-linux-x86_64.pkg.tar.zst", "lin-x64-pkg"],
+      ["Memex.Photos-1.0.0-linux-aarch64.AppImage", "lin-arm64-appimage"],
+      ["Memex.Photos-1.0.0-linux-arm64.deb", "lin-arm64-deb"],
+      ["Memex.Photos-1.0.0-linux-aarch64.rpm", "lin-arm64-rpm"],
+      ["Memex.Photos-1.0.0-linux-aarch64.pkg.tar.zst", "lin-arm64-pkg"],
+    ];
+    for (const [name, content] of inputs) writeFileSync(path.join(dir, name), content);
+
+    const renamed = normalizeLinuxArtifactNames(dir, "Memex.Photos");
+    expect(renamed).toEqual([
+      { from: "Memex.Photos-1.0.0-linux-aarch64.AppImage", to: "Memex.Photos-1.0.0-linux-arm64.AppImage" },
+      { from: "Memex.Photos-1.0.0-linux-aarch64.pkg.tar.zst", to: "Memex.Photos-1.0.0-linux-arm64.pkg.tar.zst" },
+      { from: "Memex.Photos-1.0.0-linux-aarch64.rpm", to: "Memex.Photos-1.0.0-linux-arm64.rpm" },
+      { from: "Memex.Photos-1.0.0-linux-amd64.deb", to: "Memex.Photos-1.0.0-linux-x64.deb" },
+      { from: "Memex.Photos-1.0.0-linux-x86_64.AppImage", to: "Memex.Photos-1.0.0-linux-x64.AppImage" },
+      { from: "Memex.Photos-1.0.0-linux-x86_64.pkg.tar.zst", to: "Memex.Photos-1.0.0-linux-x64.pkg.tar.zst" },
+      { from: "Memex.Photos-1.0.0-linux-x86_64.rpm", to: "Memex.Photos-1.0.0-linux-x64.rpm" },
+    ]);
+
+    const sums = writeChecksums(dir, "Memex.Photos");
+    expect(sums.names).toHaveLength(12);
+
+    // Split into per-target SHA256SUMS-<os>-<arch>.txt partials and verify mergeBuilderChecksums.
+    const groups: Record<string, string[]> = {
+      "windows-x64": [],
+      "windows-arm64": [],
+      "macos-arm64": [],
+      "macos-x64": [],
+      "linux-x64": [],
+      "linux-arm64": [],
+    };
+    for (const line of readFileSync(sums.outputPath, "utf8").trim().split("\n")) {
+      for (const key of Object.keys(groups)) {
+        if (line.includes(`-${key}.`)) groups[key]!.push(line);
+      }
+    }
+    for (const [key, lines] of Object.entries(groups)) {
+      expect(lines.length).toBeGreaterThan(0);
+      writeFileSync(path.join(dir, `SHA256SUMS-${key}.txt`), `${lines.join("\n")}\n`);
+    }
+
+    const merged = await mergeBuilderChecksums(dir, "Memex.Photos");
+    expect(merged.names).toHaveLength(12);
+
+    // Negative: traversal and collision are refused.
+    expect(() => normalizeLinuxArtifactNames("../outside", "Memex.Photos")).toThrow(/\.\./);
+    writeFileSync(path.join(dir, "Memex.Photos-1.0.0-linux-x86_64.rpm"), "dup");
+    expect(() => normalizeLinuxArtifactNames(dir, "Memex.Photos")).toThrow(/exists/);
+  });
+
+  it.runIf(process.platform !== "win32")("refuses symlinks during Linux artifact normalization", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "memex-norm-symlink-"));
+    const outside = mkdtempSync(path.join(os.tmpdir(), "memex-outside-"));
+    const target = path.join(outside, "real.rpm");
+    writeFileSync(target, "outside");
+    symlinkSync(target, path.join(dir, "Memex.Photos-1.0.0-linux-x86_64.rpm"));
+    expect(() => normalizeLinuxArtifactNames(dir, "Memex.Photos")).toThrow(/symbolic links/);
+  });
+
+  it("handles arch-specific Linux update files and merges Windows x64 + arm64 update manifests", () => {
+    expect(updateFileName("1.0.0", "linux", "x64")).toBe("latest-linux.yml");
+    expect(updateFileName("1.0.0", "linux", "arm64")).toBe("latest-linux-arm64.yml");
+    expect(updateFileName("1.0.0-rc.2", "linux", "arm64")).toBe("rc-linux-arm64.yml");
+    expect(updateFileName("1.0.0", "win32", "arm64")).toBe("latest.yml");
+
+    const dir = mkdtempSync(path.join(os.tmpdir(), "memex-arm64-upd-"));
+    const appimage = Buffer.from("arm64-appimage");
+    const sha512 = createHash("sha512").update(appimage).digest("base64");
+    writeFileSync(path.join(dir, "Memex.Photos-1.0.0-linux-arm64.AppImage"), appimage);
+    writeFileSync(
+      path.join(dir, "latest-linux-arm64.yml"),
+      `version: 1.0.0\nfiles:\n  - url: Memex.Photos-1.0.0-linux-arm64.AppImage\n    sha512: ${sha512}\n    size: ${appimage.length}\n`,
+    );
+    expect(checkUpdateFiles(dir, "1.0.0", "linux", "arm64")).toEqual(["latest-linux-arm64.yml"]);
+
+    const x64Yml = `version: 1.0.0\nfiles:\n  - url: Memex.Photos-1.0.0-windows-x64.exe\n    sha512: AAA\n    size: 100\npath: Memex.Photos-1.0.0-windows-x64.exe\nsha512: AAA\nreleaseDate: '2026-12-15T00:00:00.000Z'\n`;
+    const arm64Yml = `version: 1.0.0\nfiles:\n  - url: Memex.Photos-1.0.0-windows-arm64.exe\n    sha512: BBB\n    size: 200\npath: Memex.Photos-1.0.0-windows-arm64.exe\nsha512: BBB\nreleaseDate: '2026-12-15T00:00:00.000Z'\n`;
+    const merged = mergeUpdateFiles([arm64Yml, x64Yml], "1.0.0");
+    expect(merged).toContain("url: Memex.Photos-1.0.0-windows-arm64.exe");
+    expect(merged).toContain("url: Memex.Photos-1.0.0-windows-x64.exe");
+    expect(merged).toContain("path: Memex.Photos-1.0.0-windows-x64.exe");
+
+    // Negative: mismatched version, conflicting digest, or path traversal URL.
+    expect(() => mergeUpdateFiles([x64Yml, arm64Yml], "1.0.1")).toThrow(/disagree on version/);
+    expect(() => mergeUpdateFiles([x64Yml, x64Yml.replace(/AAA/g, "CCC")], "1.0.0")).toThrow(/Conflicting sha512/);
+    expect(() => mergeUpdateFiles([x64Yml.replace("Memex.Photos-1.0.0-windows-x64.exe", "../escape.exe")], "1.0.0")).toThrow(/outside the release/);
+  });
+});
+
+describe("Linux Wayland defaults, /opt/memex/<app> FPM rewriting, and PKGBUILD", () => {
+  it("rewrites FPM args and .desktop entries to /opt/memex/<app> with Wayland flags and exact rpm/pacman arches", () => {
+    const rawDesktop = [
+      "[Desktop Entry]",
+      "Name=Memex Photos",
+      'Exec="/opt/Memex Photos/memex-photos" --ozone-platform-hint=auto %U',
+      "Terminal=false",
+      "Type=Application",
+      "Icon=memex-photos",
+      "StartupWMClass=Memex Photos",
+      "",
+    ].join("\n");
+
+    const rpmResult = rewriteLinuxFpmOptions(
+      ["--architecture", "amd64", "--package", "/tmp/Memex.Photos-1.0.0-linux-x86_64.rpm", "/tmp/linux-unpacked/=/opt/Memex Photos"],
+      rawDesktop,
+      { app: "photos" },
+    );
+    expect(rpmResult.args).toEqual([
+      "--architecture",
+      "x86_64",
+      "--package",
+      "/tmp/Memex.Photos-1.0.0-linux-x86_64.rpm",
+      "/tmp/linux-unpacked/=/opt/memex/photos",
+    ]);
+    expect(rpmResult.desktopText).toContain(`Exec=/opt/memex/photos/memex-photos ${WAYLAND_OZONE_FLAG} %U`);
+    expect(rpmResult.desktopText).toContain("StartupWMClass=memex-photos");
+
+    const pacmanArm64 = rewriteLinuxFpmOptions(
+      ["--architecture", "arm64", "--package", "/tmp/Memex.Photos-1.0.0-linux-aarch64.pkg.tar.zst", "/tmp/linux-arm64-unpacked/=/opt/Memex Photos"],
+      "[Desktop Entry]\nName=Memex\nExec=/opt/Memex/memex %U\n",
+      { app: "home" },
+    );
+    expect(pacmanArm64.args[1]).toBe("aarch64");
+    expect(pacmanArm64.args[4]).toBe("/tmp/linux-arm64-unpacked/=/opt/memex/home");
+    expect(pacmanArm64.desktopText).toContain(`Exec=/opt/memex/home/memex ${WAYLAND_OZONE_FLAG} %U`);
+    expect(pacmanArm64.desktopText).toContain("StartupWMClass=memex-home");
+  });
+
+  it("emits Linux post-install, post-remove, and AppArmor scripts for /opt/memex/<app> without FPM macro collisions", () => {
+    for (const [app, execName] of [
+      ["photos", "memex-photos"],
+      ["home", "memex"],
+    ] as const) {
+      const postInstall = linuxAfterInstallScript({ app });
+      const postRemove = linuxAfterRemoveScript({ app });
+      const appArmor = linuxAppArmorProfile({ app });
+      expect(postInstall).toContain(`/opt/memex/${app}/${execName}`);
+      expect(postInstall).toContain(`/usr/bin/${execName}`);
+      expect(postRemove).toContain(`/opt/memex/${app}/${execName}`);
+      expect(postRemove).toContain(`/usr/bin/${execName}`);
+      expect(appArmor).toContain(`profile "${execName}" "/opt/memex/${app}/${execName}"`);
+      // Ensure no ${alpha} shell braces that FpmTarget's template replacer would mistake for undefined macros.
+      expect(postInstall).not.toMatch(/\$\{[a-zA-Z]+\}/);
+      expect(postRemove).not.toMatch(/\$\{[a-zA-Z]+\}/);
+      expect(appArmor).not.toMatch(/\$\{[a-zA-Z]+\}/);
+    }
+  });
+
+  it("generates a deterministic PKGBUILD matching release .pkg.tar.zst SHA-256 digests and rejects malformed inputs", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "memex-pkgbuild-"));
+    const x64Name = "Memex.Photos-1.2.3-rc.1-linux-x64.pkg.tar.zst";
+    const arm64Name = "Memex.Photos-1.2.3-rc.1-linux-arm64.pkg.tar.zst";
+    writeFileSync(path.join(dir, x64Name), "zstd-x64-bytes");
+    writeFileSync(path.join(dir, arm64Name), "zstd-arm64-bytes");
+    const x64Hash = hashFileSync(path.join(dir, x64Name));
+    const arm64Hash = hashFileSync(path.join(dir, arm64Name));
+
+    const written = writePkgbuild(dir, {
+      app: "photos",
+      productName: "Memex Photos",
+      version: "1.2.3-rc.1",
+      description: "Local-first photo library",
+      homepage: "https://memex.to/photos",
+      license: "MIT",
+      artifactBase: "Memex.Photos",
+      releaseUrlBase: "https://example.test/releases/download/v1.2.3-rc.1",
+    });
+    expect(written.arches).toEqual(["x64", "arm64"]);
+
+    const first = readFileSync(written.outputPath, "utf8");
+    const second = generatePkgbuild({
+      app: "photos",
+      productName: "Memex Photos",
+      version: "1.2.3-rc.1",
+      description: "Local-first photo library",
+      homepage: "https://memex.to/photos",
+      license: "MIT",
+      artifactBase: "Memex.Photos",
+      releaseUrlBase: "https://example.test/releases/download/v1.2.3-rc.1",
+      artifacts: {
+        x64: { filename: x64Name, sha256: x64Hash },
+        arm64: { filename: arm64Name, sha256: arm64Hash },
+      },
+    });
+    expect(first).toBe(second);
+    expect(first).toContain("pkgname=memex-photos-bin");
+    expect(first).toContain("pkgver=1.2.3_rc.1");
+    expect(first).toContain("arch=('x86_64' 'aarch64')");
+    expect(first).toContain(`sha256sums_x86_64=('${x64Hash}')`);
+    expect(first).toContain(`sha256sums_aarch64=('${arm64Hash}')`);
+    expect(first).toContain('ln -sf "/opt/memex/photos/memex-photos" "$pkgdir/usr/bin/memex-photos"');
+
+    // Negative: missing artifacts, non-https URL, invalid sha256, traversal filename, newline injection.
+    const validBase = {
+      app: "photos",
+      productName: "Memex Photos",
+      version: "1.2.3",
+      description: "Local-first photo library",
+      homepage: "https://memex.to/photos",
+      artifactBase: "Memex.Photos",
+      releaseUrlBase: "https://example.test/releases/download/v1.2.3",
+      artifacts: {
+        x64: { filename: "Memex.Photos-1.2.3-linux-x64.pkg.tar.zst", sha256: "a".repeat(64) },
+      },
+    };
+    expect(() => generatePkgbuild({ ...validBase, artifacts: {} })).toThrow(/At least one/);
+    expect(() => generatePkgbuild({ ...validBase, homepage: "http://example.test" })).toThrow(/https/);
+    expect(() => generatePkgbuild({ ...validBase, releaseUrlBase: "file:///tmp/release" })).toThrow(/https/);
+    expect(() => generatePkgbuild({ ...validBase, description: "ok\nrm -rf /" })).toThrow(/single line/);
+    expect(() =>
+      generatePkgbuild({
+        ...validBase,
+        artifacts: { x64: { filename: "Memex.Photos-1.2.3-linux-x64.pkg.tar.zst", sha256: "not-a-hash" } },
+      }),
+    ).toThrow(/64-character/);
+    expect(() =>
+      generatePkgbuild({
+        ...validBase,
+        artifacts: { x64: { filename: "../Memex.Photos-1.2.3-linux-x64.pkg.tar.zst", sha256: "a".repeat(64) } },
+      }),
+    ).toThrow(/Invalid x64 artifact filename/);
+    expect(() =>
+      generatePkgbuild({
+        ...validBase,
+        artifacts: { x64: { filename: "Memex.Photos-1.2.3-linux-arm64.pkg.tar.zst", sha256: "a".repeat(64) } },
+      }),
+    ).toThrow(/linux-x64 \.pkg\.tar\.zst/);
+  });
+});
+
+describe("CI runner profiles and multi-distro workflow checks", () => {
+  it("resolves github, avrea, and blacksmith runner profiles across all five slots and six targets", () => {
+    expect(RUNNER_PROFILES).toEqual(["github", "avrea", "blacksmith"]);
+
+    const gh = resolveRunnerProfile("github");
+    expect(gh.slots).toEqual({
+      "linux-x64": "ubuntu-24.04",
+      "linux-arm64": "ubuntu-24.04-arm",
+      "win-x64": "windows-2025",
+      "win-arm64": "windows-11-arm",
+      "macos-arm64": "macos-15",
+    });
+    expect(gh.buildMatrix.include.map((e) => e.target)).toEqual(["linux-x64", "linux-arm64", "win-x64", "win-arm64", "osx-arm64", "osx-x64"]);
+    expect(gh.buildMatrix.include.find((e) => e.id === "macos-x64")?.["runs-on"]).toBe("macos-15");
+
+    const avrea = resolveRunnerProfile("avrea");
+    expect(avrea.slots).toEqual({
+      "linux-x64": "avrea-ubuntu-24.04-x64",
+      "linux-arm64": "avrea-ubuntu-24.04-arm64",
+      "win-x64": "avrea-windows-2025-x64",
+      "win-arm64": "avrea-windows-11-arm64",
+      "macos-arm64": "avrea-macos-15-arm64",
+    });
+    expect(avrea.smokeMatrix.include.find((e) => e.id === "linux-x64")?.["runs-on"]).toBe("ubuntu-24.04");
+
+    const blacksmith = resolveRunnerProfile("blacksmith");
+    expect(blacksmith.slots).toEqual({
+      "linux-x64": "blacksmith-4vcpu-ubuntu-2404",
+      "linux-arm64": "blacksmith-4vcpu-ubuntu-2404-arm",
+      "win-x64": "blacksmith-4vcpu-windows-2025",
+      "win-arm64": "windows-11-arm",
+      "macos-arm64": "blacksmith-6vcpu-macos-15-arm64",
+    });
+    expect(blacksmith.buildMatrix.include.find((e) => e.id === "windows-arm64")?.["runs-on"]).toBe("windows-11-arm");
+
+    // Self-hosted release Mac applies only to pushed release tags.
+    expect(resolveRunnerProfile("github", { macosRunner: "self-hosted", isReleaseTag: false }).slots["macos-arm64"]).toBe("macos-15");
+    expect(resolveRunnerProfile("github", { macosRunner: "self-hosted", isReleaseTag: true }).slots["macos-arm64"]).toEqual([
+      "self-hosted",
+      "macOS",
+      "ARM64",
+      "memex-release",
+    ]);
+
+    // Negative: unsupported runner profile or macos-runner fails loudly.
+    expect(() => resolveRunnerProfile("unknown-pool")).toThrow(/Unsupported RUNNER_PROFILE/);
+    expect(() => resolveRunnerProfile("github", { macosRunner: "custom" })).toThrow(/Unsupported macos-runner/);
+  });
+
+  it("launches macOS x64 smoke binaries under /usr/bin/arch -x86_64 on Apple silicon", () => {
+    expect(smokeLaunchCommand("/Applications/MemexHello.app/Contents/MacOS/MemexHello", ["--flag"], { arch: "x64", platform: "darwin", hostArch: "arm64" })).toEqual({
+      command: "/usr/bin/arch",
+      args: ["-x86_64", "/Applications/MemexHello.app/Contents/MacOS/MemexHello", "--flag"],
+    });
+    expect(smokeLaunchCommand("/Applications/MemexHello.app/Contents/MacOS/MemexHello", ["--flag"], { arch: "arm64", platform: "darwin", hostArch: "arm64" })).toEqual({
+      command: "/Applications/MemexHello.app/Contents/MacOS/MemexHello",
+      args: ["--flag"],
+    });
+    expect(() => smokeLaunchCommand("/bin/app", [], { arch: "ia32", platform: "linux", hostArch: "x64" })).toThrow(/Unsupported architecture/);
+  });
+
+  it("wires RUNNER_PROFILE, six targets, and Fedora/Arch container smoke checks in desktop-release.yml", () => {
+    const workflow = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "desktop-release.yml"), "utf8");
+    expect(workflow).toContain("vars.RUNNER_PROFILE");
+    expect(workflow).toContain("github)");
+    expect(workflow).toContain("avrea)");
+    expect(workflow).toContain("blacksmith)");
+    expect(workflow).toContain('win_arm64=\'"windows-11-arm"\'');
+    expect(workflow).toContain("fedora:latest");
+    expect(workflow).toContain("dnf install");
+    expect(workflow).toContain("archlinux:latest");
+    expect(workflow).toContain("pacman -U");
+    expect(workflow).toContain("--ozone-platform-hint=auto");
+    expect(workflow).toContain("StartupWMClass=memex-");
+    expect(workflow).toContain("/opt/memex/");
+    expect(workflow).toContain("PKGBUILD");
+    expect(workflow).toContain("SHA256SUMS.txt");
+  });
+});

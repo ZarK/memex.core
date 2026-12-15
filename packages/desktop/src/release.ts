@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { closeSync, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { LINUX_PACMAN_DEPENDS, installPaths, type BuildArch, type DesktopTarget } from "./builder.js";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Release version: the app's package.json, the desktop package.json (when separate) and the v<version> tag agree.
@@ -8,6 +9,7 @@ import path from "node:path";
 
 const VERSION = String.raw`\d+\.\d+\.\d+(?:-rc\.\d+)?`;
 const SEMVER = new RegExp(`^${VERSION}$`);
+const SHA256 = /^[a-f0-9]{64}$/;
 
 /** True for a release candidate: X.Y.Z-rc.N, or the tag vX.Y.Z-rc.N. */
 export function isReleaseCandidate(version: string): boolean {
@@ -61,9 +63,15 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** The pattern of a shared installer: <base>-<version>-<os>-<arch>.<ext>. */
+/**
+ * The pattern of a shared installer: <base>-<version>-<windows|macos|linux>-<x64|arm64>.<ext>.
+ * Covers Windows (.exe), macOS (.dmg, .zip), and all four Linux formats (.AppImage, .deb, .rpm, .pkg.tar.zst).
+ */
 export function artifactPattern(base: string): RegExp {
-  return new RegExp(`^${escapeRegExp(base)}-${VERSION}-(windows|macos|linux)-[a-z0-9]+\\.(exe|dmg|zip|AppImage|deb)$`);
+  if (!/^[A-Za-z0-9._-]+$/.test(base)) {
+    throw new Error(`The artifact base "${base}" must be letters, digits, dots, dashes and underscores.`);
+  }
+  return new RegExp(`^${escapeRegExp(base)}-${VERSION}-(windows|macos|linux)-(x64|arm64)\\.(exe|dmg|zip|AppImage|deb|rpm|pkg\\.tar\\.zst)$`);
 }
 
 function resolveArtifactDirectory(directory: string): string {
@@ -72,17 +80,26 @@ function resolveArtifactDirectory(directory: string): string {
   return directory;
 }
 
-/** Renames x86_64 and amd64 Linux installers to linux-x64. */
+/**
+ * Renames architecture aliases in Linux installer names to canonical linux-x64 and linux-arm64
+ * across .AppImage, .deb, .rpm, and .pkg.tar.zst.
+ */
 export function normalizeLinuxArtifactNames(directory: string, base: string): Array<{ from: string; to: string }> {
   const root = resolveArtifactDirectory(directory);
-  const alias = new RegExp(`^${escapeRegExp(base)}-(${VERSION})-linux-(?:x86_64|amd64)\\.(AppImage|deb)$`);
+  const alias = new RegExp(`^${escapeRegExp(base)}-(${VERSION})-linux-(x86_64|amd64|aarch64)\\.(AppImage|deb|rpm|pkg\\.tar\\.zst)$`);
   const renamed: Array<{ from: string; to: string }> = [];
-  for (const name of readdirSync(root)) {
+  for (const name of readdirSync(root).sort()) {
     const match = name.match(alias);
     if (!match) continue;
-    const next = `${base}-${match[1]}-linux-x64.${match[2]}`;
-    if (existsSync(path.join(root, next))) throw new Error(`Cannot rename ${name}: ${next} exists.`);
-    renameSync(path.join(root, name), path.join(root, next));
+    const fullFrom = path.join(root, name);
+    if (lstatSync(fullFrom).isSymbolicLink()) {
+      throw new Error(`Cannot rename ${name}: symbolic links are not allowed in the release folder.`);
+    }
+    const canonicalArch = match[2] === "aarch64" ? "arm64" : "x64";
+    const next = `${base}-${match[1]}-linux-${canonicalArch}.${match[3]}`;
+    const fullTo = path.join(root, next);
+    if (existsSync(fullTo)) throw new Error(`Cannot rename ${name}: ${next} exists.`);
+    renameSync(fullFrom, fullTo);
     renamed.push({ from: name, to: next });
   }
   return renamed;
@@ -123,6 +140,299 @@ function writeChecksumPayload(outputPath: string, entries: Map<string, string>):
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Arch Linux / Omarchy / AUR PKGBUILD generation.
+
+export interface PkgbuildArtifact {
+  filename: string;
+  sha256: string;
+}
+
+export interface PkgbuildInput {
+  /** The app id: photos, home, hello, ... */
+  app: string;
+  /** Human display name, for example "Memex Photos". */
+  productName: string;
+  /** Release version (X.Y.Z or X.Y.Z-rc.N). */
+  version: string;
+  /** One-line package description. */
+  description: string;
+  /** HTTPS homepage URL. */
+  homepage: string;
+  /** SPDX license identifier. Defaults to MIT. */
+  license?: string;
+  /** Artifact base name (for example "Memex.Photos"). */
+  artifactBase: string;
+  /** HTTPS release download base URL (without trailing slash). */
+  releaseUrlBase: string;
+  /** Optional custom Linux executable name. Defaults to memex-<app> (or memex for home). */
+  linuxExecutableName?: string;
+  /** Runtime Arch package dependencies. Defaults to LINUX_PACMAN_DEPENDS. */
+  depends?: readonly string[];
+  /** Release .pkg.tar.zst artifacts and their SHA-256 digests per architecture. */
+  artifacts: {
+    x64?: PkgbuildArtifact;
+    arm64?: PkgbuildArtifact;
+  };
+}
+
+function assertSingleLine(value: string, label: string): string {
+  if (typeof value !== "string" || value.trim() === "") throw new Error(`${label} is required.`);
+  if (/[\r\n\u0000]/.test(value)) throw new Error(`${label} must be a single line.`);
+  return value.trim();
+}
+
+function assertHttpsUrl(value: string, label: string): string {
+  const trimmed = assertSingleLine(value, label);
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`${label} must be a valid https URL.`);
+  }
+  if (parsed.protocol !== "https:" || !parsed.hostname) {
+    throw new Error(`${label} must use https.`);
+  }
+  return trimmed.replace(/\/+$/, "");
+}
+
+function bashSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\"'\"'")}'`;
+}
+
+function validatePkgbuildArtifact(entry: PkgbuildArtifact, artifactBase: string, arch: BuildArch): PkgbuildArtifact {
+  const filename = assertSingleLine(entry.filename, `${arch} artifact filename`);
+  if (filename !== path.basename(filename) || filename.includes("/") || filename.includes("\\") || filename.includes("..")) {
+    throw new Error(`Invalid ${arch} artifact filename: ${filename}`);
+  }
+  const expectedPattern = artifactPattern(artifactBase);
+  if (!expectedPattern.test(filename) || !filename.endsWith(`-linux-${arch}.pkg.tar.zst`)) {
+    throw new Error(`Artifact ${filename} must be a ${artifactBase} linux-${arch} .pkg.tar.zst package.`);
+  }
+  if (!SHA256.test(entry.sha256)) {
+    throw new Error(`Artifact ${filename} needs a 64-character lower-case hex SHA-256 digest.`);
+  }
+  return { filename, sha256: entry.sha256 };
+}
+
+/**
+ * Generates a deterministic Arch Linux / Omarchy / AUR PKGBUILD (`memex-<app>-bin`)
+ * matching exact release `.pkg.tar.zst` SHA-256 digests.
+ */
+export function generatePkgbuild(input: PkgbuildInput): string {
+  const paths = installPaths({ app: input.app, linuxExecutableName: input.linuxExecutableName });
+  if (!SEMVER.test(input.version)) {
+    throw new Error(`The PKGBUILD version "${input.version}" must be X.Y.Z or X.Y.Z-rc.N.`);
+  }
+  const productName = assertSingleLine(input.productName, "productName");
+  const description = assertSingleLine(input.description || productName, "description");
+  const homepage = assertHttpsUrl(input.homepage, "homepage");
+  const releaseUrlBase = assertHttpsUrl(input.releaseUrlBase, "releaseUrlBase");
+  const license = assertSingleLine(input.license ?? "MIT", "license");
+  const depends = input.depends ?? LINUX_PACMAN_DEPENDS;
+  for (const dep of depends) {
+    if (!/^[a-z0-9@._+-]+$/i.test(dep)) throw new Error(`Invalid Arch dependency name: ${dep}`);
+  }
+
+  const x64 = input.artifacts.x64 ? validatePkgbuildArtifact(input.artifacts.x64, input.artifactBase, "x64") : undefined;
+  const arm64 = input.artifacts.arm64 ? validatePkgbuildArtifact(input.artifacts.arm64, input.artifactBase, "arm64") : undefined;
+  if (!x64 && !arm64) {
+    throw new Error("At least one Linux .pkg.tar.zst artifact (x64 or arm64) is required for PKGBUILD.");
+  }
+
+  const arches: string[] = [];
+  if (x64) arches.push("'x86_64'");
+  if (arm64) arches.push("'aarch64'");
+
+  const pkgver = input.version.replace(/-/g, "_");
+  const pkgname = `memex-${input.app}-bin`;
+  const lines = [
+    `# Maintainer: Memex Release Engineering`,
+    `pkgname=${pkgname}`,
+    `pkgver=${pkgver}`,
+    `pkgrel=1`,
+    `pkgdesc=${bashSingleQuote(description)}`,
+    `arch=(${arches.join(" ")})`,
+    `url=${bashSingleQuote(homepage)}`,
+    `license=(${bashSingleQuote(license)})`,
+    `depends=(${depends.map((dep) => bashSingleQuote(dep)).join(" ")})`,
+    `provides=(${bashSingleQuote(paths.linuxExecutable)})`,
+    `conflicts=(${bashSingleQuote(paths.linuxExecutable)})`,
+    `options=('!strip')`,
+  ];
+
+  if (x64) {
+    lines.push(`source_x86_64=(${bashSingleQuote(`${releaseUrlBase}/${x64.filename}`)})`);
+    lines.push(`sha256sums_x86_64=('${x64.sha256}')`);
+  }
+  if (arm64) {
+    lines.push(`source_aarch64=(${bashSingleQuote(`${releaseUrlBase}/${arm64.filename}`)})`);
+    lines.push(`sha256sums_aarch64=('${arm64.sha256}')`);
+  }
+
+  lines.push(
+    "",
+    "package() {",
+    `  install -d "$pkgdir${paths.linuxInstallDir}" "$pkgdir/usr/bin"`,
+    `  cp -a "$srcdir${paths.linuxInstallDir}/." "$pkgdir${paths.linuxInstallDir}/"`,
+    `  if [ -d "$srcdir/usr" ]; then`,
+    `    cp -a "$srcdir/usr/." "$pkgdir/usr/"`,
+    `  fi`,
+    `  ln -sf "${paths.linuxInstallDir}/${paths.linuxExecutable}" "$pkgdir${paths.linuxSymlink}"`,
+    "}",
+    "",
+  );
+
+  return lines.join("\n");
+}
+
+export interface WritePkgbuildOptions {
+  app: string;
+  productName: string;
+  version: string;
+  description: string;
+  homepage: string;
+  license?: string;
+  artifactBase: string;
+  releaseUrlBase: string;
+  linuxExecutableName?: string;
+  depends?: readonly string[];
+  outputPath?: string;
+}
+
+/**
+ * Inspects a release folder for normalized linux-x64 and/or linux-arm64 `.pkg.tar.zst` packages,
+ * computes their SHA-256 digests, and writes a deterministic `PKGBUILD`.
+ */
+export function writePkgbuild(directory: string, options: WritePkgbuildOptions): { outputPath: string; arches: BuildArch[] } {
+  const root = resolveArtifactDirectory(directory);
+  normalizeLinuxArtifactNames(root, options.artifactBase);
+  const x64Name = `${options.artifactBase}-${options.version}-linux-x64.pkg.tar.zst`;
+  const arm64Name = `${options.artifactBase}-${options.version}-linux-arm64.pkg.tar.zst`;
+  const x64Path = path.join(root, x64Name);
+  const arm64Path = path.join(root, arm64Name);
+
+  const artifacts: PkgbuildInput["artifacts"] = {};
+  const arches: BuildArch[] = [];
+  if (existsSync(x64Path)) {
+    artifacts.x64 = { filename: x64Name, sha256: hashFileSync(x64Path) };
+    arches.push("x64");
+  }
+  if (existsSync(arm64Path)) {
+    artifacts.arm64 = { filename: arm64Name, sha256: hashFileSync(arm64Path) };
+    arches.push("arm64");
+  }
+
+  const content = generatePkgbuild({ ...options, artifacts });
+  const outputPath = options.outputPath ?? path.join(root, "PKGBUILD");
+  const temporary = `${outputPath}.${process.pid}.tmp`;
+  writeFileSync(temporary, content);
+  renameSync(temporary, outputPath);
+  return { outputPath, arches };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// CI runner profiles (github, avrea, blacksmith) and six-target build/smoke matrices.
+
+export const RUNNER_PROFILES = ["github", "avrea", "blacksmith"] as const;
+export type RunnerProfile = (typeof RUNNER_PROFILES)[number];
+
+export type RunnerLabel = string | string[];
+
+export interface RunnerSlots {
+  "linux-x64": RunnerLabel;
+  "linux-arm64": RunnerLabel;
+  "win-x64": RunnerLabel;
+  "win-arm64": RunnerLabel;
+  "macos-arm64": RunnerLabel;
+}
+
+export interface MatrixEntry {
+  id: string;
+  os: "linux" | "windows" | "macos";
+  arch: BuildArch;
+  target: DesktopTarget;
+  "runs-on": RunnerLabel;
+}
+
+export interface ResolvedRunnerProfile {
+  profile: RunnerProfile;
+  slots: RunnerSlots;
+  buildMatrix: { include: MatrixEntry[] };
+  smokeMatrix: { include: MatrixEntry[] };
+}
+
+const SELF_HOSTED_MAC_RELEASE: RunnerLabel = ["self-hosted", "macOS", "ARM64", "memex-release"];
+
+const PROFILE_SLOTS: Record<RunnerProfile, RunnerSlots> = {
+  github: {
+    "linux-x64": "ubuntu-24.04",
+    "linux-arm64": "ubuntu-24.04-arm",
+    "win-x64": "windows-2025",
+    "win-arm64": "windows-11-arm",
+    "macos-arm64": "macos-15",
+  },
+  avrea: {
+    "linux-x64": "avrea-ubuntu-24.04-x64",
+    "linux-arm64": "avrea-ubuntu-24.04-arm64",
+    "win-x64": "avrea-windows-2025-x64",
+    "win-arm64": "avrea-windows-11-arm64",
+    "macos-arm64": "avrea-macos-15-arm64",
+  },
+  blacksmith: {
+    "linux-x64": "blacksmith-4vcpu-ubuntu-2404",
+    "linux-arm64": "blacksmith-4vcpu-ubuntu-2404-arm",
+    "win-x64": "blacksmith-4vcpu-windows-2025",
+    // Blacksmith has no Windows ARM64 runner pool; fall back to GitHub's windows-11-arm runner.
+    "win-arm64": "windows-11-arm",
+    "macos-arm64": "blacksmith-6vcpu-macos-15-arm64",
+  },
+};
+
+function matrixFromSlots(slots: RunnerSlots): { include: MatrixEntry[] } {
+  return {
+    include: [
+      { id: "linux-x64", os: "linux", arch: "x64", target: "linux-x64", "runs-on": slots["linux-x64"] },
+      { id: "linux-arm64", os: "linux", arch: "arm64", target: "linux-arm64", "runs-on": slots["linux-arm64"] },
+      { id: "windows-x64", os: "windows", arch: "x64", target: "win-x64", "runs-on": slots["win-x64"] },
+      { id: "windows-arm64", os: "windows", arch: "arm64", target: "win-arm64", "runs-on": slots["win-arm64"] },
+      { id: "macos-arm64", os: "macos", arch: "arm64", target: "osx-arm64", "runs-on": slots["macos-arm64"] },
+      { id: "macos-x64", os: "macos", arch: "x64", target: "osx-x64", "runs-on": slots["macos-arm64"] },
+    ],
+  };
+}
+
+/**
+ * Resolves RUNNER_PROFILE ("github", "avrea", or "blacksmith") into the five build runner slots
+ * and the six-target build and clean-runner smoke matrices. Throws loudly on unsupported values.
+ */
+export function resolveRunnerProfile(
+  profile: string = "github",
+  options: { macosRunner?: string; isReleaseTag?: boolean } = {},
+): ResolvedRunnerProfile {
+  const normalized = profile.trim() === "" ? "github" : profile.trim();
+  if (!RUNNER_PROFILES.includes(normalized as RunnerProfile)) {
+    throw new Error(`Unsupported RUNNER_PROFILE "${profile}". Expected one of: ${RUNNER_PROFILES.join(", ")}.`);
+  }
+  const macosRunner = (options.macosRunner ?? "github").trim();
+  if (macosRunner !== "github" && macosRunner !== "self-hosted") {
+    throw new Error(`Unsupported macos-runner "${macosRunner}". Expected github or self-hosted.`);
+  }
+  const typedProfile = normalized as RunnerProfile;
+  const baseSlots = PROFILE_SLOTS[typedProfile];
+  const slots: RunnerSlots = {
+    ...baseSlots,
+    "macos-arm64": macosRunner === "self-hosted" && options.isReleaseTag === true ? [...SELF_HOSTED_MAC_RELEASE] : baseSlots["macos-arm64"],
+  };
+  return {
+    profile: typedProfile,
+    slots,
+    buildMatrix: matrixFromSlots(slots),
+    // Smoke tests always run on clean GitHub-hosted runners regardless of the build runner pool.
+    smokeMatrix: matrixFromSlots(PROFILE_SLOTS.github),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Update files: the files electron-updater reads from a release.
 
 /** The channel of a version: the name of its prerelease part (1.0.0-rc.2 is rc), else latest. */
@@ -130,43 +440,114 @@ export function updateChannelOf(version: string): string {
   return /^\d+\.\d+\.\d+-([a-z]+)/.exec(version)?.[1] ?? "latest";
 }
 
-/** The update file name that electron-builder writes for a platform; macOS builds none (they have no zip to update from). */
-export function updateFileName(version: string, platform: string): string | null {
+/**
+ * The update file name that electron-builder writes for a platform and architecture;
+ * macOS builds none (they have no zip to update from).
+ */
+export function updateFileName(version: string, platform: string, arch: BuildArch = "x64"): string | null {
   const channel = updateChannelOf(version);
   if (platform === "win32") return `${channel}.yml`;
-  if (platform === "linux") return `${channel}-linux.yml`;
+  if (platform === "linux") return arch === "arm64" ? `${channel}-linux-arm64.yml` : `${channel}-linux.yml`;
   return null;
 }
 
-/** The version and the url and sha512 entries of an update file (the part of YAML that electron-builder writes). */
-export function parseUpdateFile(text: string): { version: string; files: Array<{ url: string; sha512: string }> } {
+interface DetailedUpdateFile {
+  version: string;
+  files: Array<{ url: string; sha512: string; size?: number }>;
+  releaseDate?: string;
+}
+
+function parseUpdateFileDetailed(text: string): DetailedUpdateFile {
   const unquote = (value: string) => value.trim().replace(/^(['"])(.*)\1$/, "$2");
   let version: string | undefined;
-  const files: Array<{ url: string; sha512: string }> = [];
-  let url: string | undefined;
+  let releaseDate: string | undefined;
+  const files: Array<{ url: string; sha512: string; size?: number }> = [];
+  let current: { url: string; sha512?: string; size?: number } | undefined;
   let inFiles = false;
+  const flush = () => {
+    if (current && current.sha512 !== undefined) {
+      files.push({ url: current.url, sha512: current.sha512, ...(current.size !== undefined ? { size: current.size } : {}) });
+    }
+    current = undefined;
+  };
   for (const line of text.split(/\r?\n/)) {
     if (/^\S/.test(line)) {
+      flush();
       inFiles = line.startsWith("files:");
       const top = /^version:\s*(.+)$/.exec(line);
       if (top) version = unquote(top[1]!);
+      const dateMatch = /^releaseDate:\s*(.+)$/.exec(line);
+      if (dateMatch) releaseDate = unquote(dateMatch[1]!);
       continue;
     }
     if (!inFiles) continue;
     const entry = /^\s*-\s+url:\s*(.+)$/.exec(line);
     if (entry) {
-      url = unquote(entry[1]!);
+      flush();
+      current = { url: unquote(entry[1]!) };
       continue;
     }
     const digest = /^\s+sha512:\s*(.+)$/.exec(line);
-    if (digest && url !== undefined) {
-      files.push({ url, sha512: unquote(digest[1]!) });
-      url = undefined;
+    if (digest && current !== undefined) {
+      current.sha512 = unquote(digest[1]!);
+      continue;
+    }
+    const sizeMatch = /^\s+size:\s*(\d+)$/.exec(line);
+    if (sizeMatch && current !== undefined) {
+      current.size = Number(sizeMatch[1]!);
     }
   }
+  flush();
   if (!version) throw new Error("The update file has no version.");
   if (files.length === 0) throw new Error("The update file lists no files.");
-  return { version, files };
+  return { version, files, releaseDate };
+}
+
+/** The version and the url and sha512 entries of an update file (the part of YAML that electron-builder writes). */
+export function parseUpdateFile(text: string): { version: string; files: Array<{ url: string; sha512: string }> } {
+  const parsed = parseUpdateFileDetailed(text);
+  return { version: parsed.version, files: parsed.files.map(({ url, sha512 }) => ({ url, sha512 })) };
+}
+
+/**
+ * Merges per-architecture Windows update YAML files (for example win-x64 and win-arm64 `latest.yml`)
+ * into one combined YAML listing every installer file. Rejects mismatched versions or conflicting digests.
+ */
+export function mergeUpdateFiles(texts: string[], expectedVersion?: string): string {
+  if (texts.length === 0) throw new Error("At least one update file is required to merge.");
+  const merged = new Map<string, { url: string; sha512: string; size?: number }>();
+  let version: string | undefined = expectedVersion;
+  let releaseDate: string | undefined;
+  for (const text of texts) {
+    const parsed = parseUpdateFileDetailed(text);
+    if (version !== undefined && parsed.version !== version) {
+      throw new Error(`Update files disagree on version: ${version} and ${parsed.version}.`);
+    }
+    version = parsed.version;
+    if (!releaseDate && parsed.releaseDate) releaseDate = parsed.releaseDate;
+    for (const file of parsed.files) {
+      if (file.url !== path.basename(file.url) || file.url.includes("/") || file.url.includes("\\") || file.url.includes("..")) {
+        throw new Error(`Update file names a path outside the release: ${file.url}`);
+      }
+      const existing = merged.get(file.url);
+      if (existing && existing.sha512 !== file.sha512) {
+        throw new Error(`Conflicting sha512 digests for ${file.url} in update files.`);
+      }
+      merged.set(file.url, file);
+    }
+  }
+  const ordered = [...merged.values()].sort((a, b) => a.url.localeCompare(b.url));
+  const primary = ordered.find((f) => f.url.includes("-x64.")) ?? ordered[0]!;
+  const lines = [`version: ${version}`, "files:"];
+  for (const entry of ordered) {
+    lines.push(`  - url: ${entry.url}`);
+    lines.push(`    sha512: ${entry.sha512}`);
+    if (entry.size !== undefined) lines.push(`    size: ${entry.size}`);
+  }
+  lines.push(`path: ${primary.url}`);
+  lines.push(`sha512: ${primary.sha512}`);
+  if (releaseDate) lines.push(`releaseDate: '${releaseDate}'`);
+  return `${lines.join("\n")}\n`;
 }
 
 /**
@@ -174,8 +555,8 @@ export function parseUpdateFile(text: string): { version: string; files: Array<{
  * blockmaps of the installers it lists. Every file in the update file must exist in the folder, with the sha512 that
  * the file lists, and the version must be the build's.
  */
-export function checkUpdateFiles(directory: string, version: string, platform: string): string[] {
-  const name = updateFileName(version, platform);
+export function checkUpdateFiles(directory: string, version: string, platform: string, arch: BuildArch = "x64"): string[] {
+  const name = updateFileName(version, platform, arch);
   if (name === null) return [];
   const file = path.join(directory, name);
   if (!existsSync(file)) throw new Error(`electron-builder wrote no ${name} in ${directory}; the installed app could not find updates.`);
@@ -183,7 +564,9 @@ export function checkUpdateFiles(directory: string, version: string, platform: s
   if (info.version !== version) throw new Error(`${name} is for version ${info.version}, not ${version}.`);
   const names = [name];
   for (const entry of info.files) {
-    if (entry.url !== path.basename(entry.url)) throw new Error(`${name} names a file outside the release: ${entry.url}`);
+    if (entry.url !== path.basename(entry.url) || entry.url.includes("/") || entry.url.includes("\\") || entry.url.includes("..")) {
+      throw new Error(`${name} names a file outside the release: ${entry.url}`);
+    }
     const target = path.join(directory, entry.url);
     if (!existsSync(target)) throw new Error(`${name} lists ${entry.url}, which is not in ${directory}.`);
     const digest = createHash("sha512").update(readFileSync(target)).digest("base64");
@@ -203,7 +586,7 @@ export function writeChecksums(directory: string, base: string, outputPath = pat
   return writeChecksumPayload(outputPath, entries);
 }
 
-const PARTIAL_SUMS = /^SHA256SUMS-(linux|windows|macos)\.txt$/;
+const PARTIAL_SUMS = /^SHA256SUMS-(linux|windows|macos)(?:-(x64|arm64))?\.txt$/;
 
 function parseChecksumFile(text: string, source: string): Array<{ digest: string; name: string }> {
   const entries: Array<{ digest: string; name: string }> = [];
@@ -217,15 +600,15 @@ function parseChecksumFile(text: string, source: string): Array<{ digest: string
 }
 
 /**
- * Merges the per-platform SHA256SUMS-<os>.txt that each build job wrote into one SHA256SUMS.txt, after it checks
- * every digest against the downloaded bytes and that the folder holds exactly the listed installers.
+ * Merges the per-target SHA256SUMS-<os>[-<arch>].txt that each build job wrote into one SHA256SUMS.txt,
+ * after it checks every digest against the downloaded bytes and that the folder holds exactly the listed installers.
  */
 export async function mergeBuilderChecksums(directory: string, base: string, outputPath = path.join(directory, "SHA256SUMS.txt")): Promise<{ outputPath: string; names: string[] }> {
   const root = resolveArtifactDirectory(directory);
   normalizeLinuxArtifactNames(root, base);
   const pattern = artifactPattern(base);
   const partials = readdirSync(root).filter((name) => PARTIAL_SUMS.test(name)).sort();
-  if (partials.length === 0) throw new Error("No SHA256SUMS-<os>.txt files were found.");
+  if (partials.length === 0) throw new Error("No SHA256SUMS-<os>[-<arch>].txt files were found.");
   const entries = new Map<string, string>();
   for (const partial of partials) {
     for (const { digest, name } of parseChecksumFile(readFileSync(path.join(root, partial), "utf8"), partial)) {

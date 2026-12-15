@@ -1,31 +1,51 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { type LinuxFormat } from "./builder.js";
 import { electronPackageDir, fetchElectron } from "./fetch-electron.js";
 import { pack } from "./pack.js";
 import { pinServices, serviceTarget, servicesStatus, stageServices } from "./services.js";
 import { runSmoke } from "./smoke-run.js";
-import { assertReleaseVersion, extractRelease, findPnpmLockfile, inspectReleaseAsar, mergeBuilderChecksums, nonRegistryPackages, readPackageVersion, releaseTagFromEnv, writeChecksums } from "./release.js";
+import {
+  assertReleaseVersion,
+  extractRelease,
+  findPnpmLockfile,
+  inspectReleaseAsar,
+  mergeBuilderChecksums,
+  mergeUpdateFiles,
+  nonRegistryPackages,
+  readPackageVersion,
+  releaseTagFromEnv,
+  resolveRunnerProfile,
+  writeChecksums,
+  writePkgbuild,
+} from "./release.js";
 
 const USAGE = `Usage: memex-desktop <command>
 
-  pack [--config memex-desktop.config.mjs] [--dir] [--require-tag]
-      Packs the app: CLI shims, electron-builder with the Memex base config, the app.asar check, SHA256SUMS.txt.
-  fetch-electron [--platform <os>] [--arch <arch>] [--cache <dir>]
+  pack [--config memex-desktop.config.mjs] [--arch <x64|arm64>] [--target <target>] [--formats AppImage,deb,rpm,pacman] [--dir] [--require-tag]
+      Packs the app: CLI shims, electron-builder with the Memex base config, the app.asar check, PKGBUILD (Linux), SHA256SUMS.txt.
+  fetch-electron [--platform <os>] [--arch <x64|arm64>] [--cache <dir>] [--dist <dir>]
       Downloads the Electron program of the installed electron package, checks it against its checksums.json,
       and unpacks it into node_modules/electron/dist.
   icons <icon.svg> <out-dir>
       Renders <size>x<size>.png, icon.png, icon.ico and icon.icns with Electron.
   checksums <release-dir> --base <name> [--merge]
-      Writes SHA256SUMS.txt for <name>-<version>-<os>-<arch> installers (--merge: from SHA256SUMS-<os>.txt files).
+      Writes SHA256SUMS.txt for <name>-<version>-<os>-<arch> installers (--merge: from SHA256SUMS-<os>[-<arch>].txt files).
+  pkgbuild <release-dir> --app <id> --product <name> --version <ver> --base <name> --homepage <url> --release-url <url> [--description <text>] [--license <spdx>] [--out <file>]
+      Writes a deterministic Arch Linux PKGBUILD (memex-<app>-bin) matching the .pkg.tar.zst SHA-256 digests in <release-dir>.
+  runner-matrix [--profile <github|avrea|blacksmith>] [--macos-runner <github|self-hosted>] [--release]
+      Prints the JSON runner slot, build matrix, and smoke matrix for RUNNER_PROFILE.
+  merge-updates --out <file> [--version <ver>] <file1.yml> [file2.yml ...]
+      Merges per-architecture Windows update YAML files into one combined update manifest.
   inspect-asar <release-dir> [--require <path>]... [--forbid <prefix>]...
       Checks every app.asar: no source maps, required files present, nothing under a forbidden prefix.
   extract <release-dir> --out <dir> [--lockfile <pnpm-lock.yaml>]
       Writes the files of every app.asar and the rest of its resources folder (CLI shims, notices) into <dir>,
       so that other tools can read what the build ships. Packages that are not from the registry (workspace, file,
       git; read from the nearest pnpm-lock.yaml) and @tjalve/* packages go under node_modules.first-party.
-  smoke --program <path> --out <dir> [--timeout <seconds>] [--expect <text>] [-- <program arguments>]
+  smoke --program <path> --out <dir> [--arch <x64|arm64>] [--timeout <seconds>] [--expect <text>] [-- <program arguments>]
       Starts an installed app with MEMEX_DESKTOP_SMOKE=<dir>: it must start its server, show its first page (HTTP 2xx,
       with text, and with <text> when --expect is given) and quit.
   version [--files package.json,...] [--require-tag]
@@ -84,12 +104,28 @@ export async function main(argv: string[]): Promise<number> {
   try {
     switch (command) {
       case "pack": {
-        await pack({ config: flag(args, "--config") ?? "memex-desktop.config.mjs", dir: args.includes("--dir"), requireTag: args.includes("--require-tag"), log: out });
+        const rawFormats = flag(args, "--formats");
+        const formats = rawFormats ? (rawFormats.split(",").filter(Boolean) as LinuxFormat[]) : undefined;
+        await pack({
+          config: flag(args, "--config") ?? "memex-desktop.config.mjs",
+          arch: flag(args, "--arch"),
+          target: flag(args, "--target"),
+          formats,
+          dir: args.includes("--dir"),
+          requireTag: args.includes("--require-tag"),
+          log: out,
+        });
         return 0;
       }
       case "fetch-electron": {
-        const result = await fetchElectron({ platform: flag(args, "--platform"), arch: flag(args, "--arch"), cache: flag(args, "--cache"), log: out });
-        out(`Electron ${result.version}: ${path.join(result.dist, result.executable)}${result.extracted ? "" : " (already unpacked)"}`);
+        const result = await fetchElectron({
+          platform: flag(args, "--platform"),
+          arch: flag(args, "--arch"),
+          cache: flag(args, "--cache"),
+          dist: flag(args, "--dist"),
+          log: out,
+        });
+        out(`Electron ${result.version} (${result.platform}-${result.arch}): ${path.join(result.dist, result.executable)}${result.extracted ? "" : " (already unpacked)"}`);
         return 0;
       }
       case "icons": {
@@ -108,6 +144,52 @@ export async function main(argv: string[]): Promise<number> {
         if (!dir || !base) throw new UsageError("checksums needs <release-dir> --base <name>.");
         const result = args.includes("--merge") ? await mergeBuilderChecksums(dir, base) : writeChecksums(dir, base);
         out(`Wrote ${result.names.length} checksums to ${result.outputPath}`);
+        return 0;
+      }
+      case "pkgbuild": {
+        const [dir] = positionals(args, ["--app", "--product", "--version", "--base", "--homepage", "--release-url", "--description", "--license", "--out"]);
+        const app = flag(args, "--app");
+        const productName = flag(args, "--product");
+        const version = flag(args, "--version");
+        const artifactBase = flag(args, "--base");
+        const homepage = flag(args, "--homepage");
+        const releaseUrlBase = flag(args, "--release-url");
+        if (!dir || !app || !productName || !version || !artifactBase || !homepage || !releaseUrlBase) {
+          throw new UsageError("pkgbuild needs <release-dir> --app <id> --product <name> --version <ver> --base <name> --homepage <url> --release-url <url>.");
+        }
+        const written = writePkgbuild(path.resolve(dir), {
+          app,
+          productName,
+          version,
+          description: flag(args, "--description") ?? productName,
+          homepage,
+          license: flag(args, "--license"),
+          artifactBase,
+          releaseUrlBase,
+          outputPath: flag(args, "--out") ? path.resolve(flag(args, "--out")!) : undefined,
+        });
+        out(`Wrote PKGBUILD (${written.arches.join(", ")}) to ${written.outputPath}`);
+        return 0;
+      }
+      case "runner-matrix": {
+        const resolved = resolveRunnerProfile(flag(args, "--profile") ?? process.env.RUNNER_PROFILE ?? "github", {
+          macosRunner: flag(args, "--macos-runner") ?? "github",
+          isReleaseTag: args.includes("--release"),
+        });
+        out(JSON.stringify(resolved, null, 2));
+        return 0;
+      }
+      case "merge-updates": {
+        const targetOut = flag(args, "--out");
+        const version = flag(args, "--version");
+        const inputs = positionals(args, ["--out", "--version"]);
+        if (!targetOut || inputs.length === 0) throw new UsageError("merge-updates needs --out <file> <file1.yml> [file2.yml ...].");
+        const merged = mergeUpdateFiles(
+          inputs.map((file) => readFileSync(path.resolve(file), "utf8")),
+          version,
+        );
+        writeFileSync(path.resolve(targetOut), merged);
+        out(`Merged ${inputs.length} update files into ${targetOut}`);
         return 0;
       }
       case "inspect-asar": {
@@ -142,7 +224,8 @@ export async function main(argv: string[]): Promise<number> {
         const seconds = Number(flag(args, "--timeout") ?? "180");
         if (!Number.isFinite(seconds) || seconds <= 0) throw new UsageError("--timeout needs a number of seconds.");
         const expect = flag(args, "--expect");
-        const { result } = await runSmoke({ program: path.resolve(program), out: path.resolve(to), args: programArgs, timeoutMs: seconds * 1000, expect, log: out });
+        const arch = flag(args, "--arch");
+        const { result } = await runSmoke({ program: path.resolve(program), out: path.resolve(to), args: programArgs, arch, timeoutMs: seconds * 1000, expect, log: out });
         out(`Smoke test passed: ${result.productName} ${result.version} on ${result.platform}-${result.arch} showed "${result.title ?? ""}" (HTTP ${result.status ?? "?"}, ${result.textLength ?? 0} characters${expect ? `, with "${expect}"` : ""}) after ${result.elapsedMs} ms and quit.`);
         return 0;
       }

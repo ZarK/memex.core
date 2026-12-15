@@ -1,10 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { parseBuildArch } from "./builder.js";
 import { hashFileSync } from "./release.js";
+
+const SUPPORTED_PLATFORMS = new Set(["win32", "darwin", "linux"]);
+const TARGET_MARKER = ".memex-target";
 
 /**
  * Electron's own install script downloads the program when the package installs. Memex installs with scripts off,
@@ -19,6 +23,8 @@ export interface FetchElectronOptions {
   arch?: string;
   /** Where the zip is kept. Defaults to <from>/.cache/electron (memex-licenses reads the Chromium credits there). */
   cache?: string;
+  /** Optional target directory to unpack Electron into. Defaults to <electron-package>/dist. */
+  dist?: string;
   /** Download from here instead of GitHub (a mirror with the same file names). */
   mirror?: string;
   log?: (line: string) => void;
@@ -26,6 +32,8 @@ export interface FetchElectronOptions {
 
 export interface FetchElectronResult {
   version: string;
+  platform: string;
+  arch: string;
   zip: string;
   sha256: string;
   dist: string;
@@ -37,7 +45,8 @@ export interface FetchElectronResult {
 export function electronExecutablePath(platform: string): string {
   if (platform === "win32") return "electron.exe";
   if (platform === "darwin") return "Electron.app/Contents/MacOS/Electron";
-  return "electron";
+  if (platform === "linux") return "electron";
+  throw new Error(`Unsupported Electron platform "${platform}". Expected win32, darwin, or linux.`);
 }
 
 export function electronPackageDir(from: string): string {
@@ -69,7 +78,10 @@ function extract(zip: string, dist: string, platform: string): void {
 export async function fetchElectron(options: FetchElectronOptions = {}): Promise<FetchElectronResult> {
   const from = path.resolve(options.from ?? process.cwd());
   const platform = options.platform ?? process.platform;
-  const arch = options.arch ?? process.arch;
+  if (!SUPPORTED_PLATFORMS.has(platform)) {
+    throw new Error(`Unsupported Electron platform "${platform}". Expected win32, darwin, or linux.`);
+  }
+  const arch = parseBuildArch(options.arch ?? process.arch);
   const log = options.log ?? (() => {});
   const dir = electronPackageDir(from);
   const { version } = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8")) as { version: string };
@@ -91,17 +103,31 @@ export async function fetchElectron(options: FetchElectronOptions = {}): Promise
   const sha256 = hashFileSync(zip);
   if (sha256 !== expected) throw new Error(`${name} has SHA-256 ${sha256}, but checksums.json says ${expected}. The zip is kept at ${zip} for a look; it is not used.`);
   log(`${name} SHA-256 ${sha256} matches checksums.json.`);
-  const dist = path.join(dir, "dist");
+  const defaultDist = path.join(dir, "dist");
+  const dist = options.dist ? path.resolve(options.dist) : defaultDist;
   const executable = electronExecutablePath(platform);
   let extracted = false;
   const versionFile = path.join(dist, "version");
-  const current = existsSync(versionFile) ? readFileSync(versionFile, "utf8").trim().replace(/^v/, "") : null;
-  if (current !== version || !existsSync(path.join(dist, executable))) {
-    if (existsSync(dist) && current !== null && current !== version) throw new Error(`${dist} holds Electron ${current}; move it away first.`);
+  const markerFile = path.join(dist, TARGET_MARKER);
+  const expectedMarker = `${version}:${platform}:${arch}`;
+  const currentVersion = existsSync(versionFile) ? readFileSync(versionFile, "utf8").trim().replace(/^v/, "") : null;
+  const currentMarker = existsSync(markerFile) ? readFileSync(markerFile, "utf8").trim() : null;
+  if (currentVersion !== null && currentVersion !== version) {
+    throw new Error(`${dist} holds Electron ${currentVersion}; move it away first.`);
+  }
+  const targetMatches = currentVersion === version && existsSync(path.join(dist, executable)) && (currentMarker === null ? platform === process.platform && arch === process.arch : currentMarker === expectedMarker);
+  if (!targetMatches) {
+    if (existsSync(dist) && currentMarker !== null && currentMarker !== expectedMarker) {
+      log(`Replacing ${dist} (${currentMarker} -> ${expectedMarker})`);
+      rmSync(dist, { recursive: true, force: true });
+    }
     log(`Unpacking into ${dist}`);
     extract(zip, dist, platform);
+    writeFileSync(markerFile, `${expectedMarker}\n`);
     extracted = true;
   }
-  writeFileSync(path.join(dir, "path.txt"), executable);
-  return { version, zip, sha256, dist, executable, downloaded, extracted };
+  if (dist === defaultDist) {
+    writeFileSync(path.join(dir, "path.txt"), executable);
+  }
+  return { version, platform, arch, zip, sha256, dist, executable, downloaded, extracted };
 }

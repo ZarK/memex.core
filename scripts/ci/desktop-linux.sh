@@ -24,6 +24,9 @@ ls -l release
 cat release/SHA256SUMS.txt
 appimage=$(ls release/*-linux-x64.AppImage)
 deb=$(ls release/*-linux-x64.deb)
+rpm=$(ls release/*-linux-x64.rpm)
+pkg=$(ls release/*-linux-x64.pkg.tar.zst)
+test -f release/PKGBUILD
 (cd release && sha256sum -c SHA256SUMS.txt)
 
 # run <label> <program> [surfaces check options]: starts the program, checks it, stops it.
@@ -68,12 +71,21 @@ dpkg-deb --info "$deb" | sed -n '1,20p'
 sudo apt-get install -y -q "$PWD/$deb"
 desktop=$(dpkg -L "$(dpkg-deb -f "$deb" Package)" | grep '\.desktop$' | head -1)
 cat "$desktop"
+grep -q -- '--ozone-platform-hint=auto' "$desktop"
+grep -q '^StartupWMClass=memex-hello$' "$desktop"
 program=$(sed -n 's/^Exec=\("[^"]*"\|[^ ]*\).*/\1/p' "$desktop" | head -1 | tr -d '"')
 echo "Program: $program"
+[ "$program" = "/opt/memex/hello/memex-hello" ] || { echo "Expected /opt/memex/hello/memex-hello, got $program"; exit 1; }
+test -L /usr/bin/memex-hello
 ls -l "$(dirname "$program")/chrome-sandbox"
 shim="$(dirname "$program")/resources/bin/memex-hello"
 MEMEX_HELLO_ROOT="$out/shim" "$shim" about --json
 run deb "$program"
+
+step "Check rpm, pacman .pkg.tar.zst, and PKGBUILD contents"
+rpm -qlp "$rpm" | grep -q '^/opt/memex/hello/memex-hello$'
+tar --zstd -tf "$pkg" | grep -q '^opt/memex/hello/memex-hello$'
+grep -q '^pkgname=memex-hello-bin$' release/PKGBUILD
 
 step "The AppImage (it runs from its own mount; its record names the AppImage and has no MCP command)"
 chmod +x "$appimage"

@@ -103,7 +103,9 @@ describe("services.json and staging", () => {
     expect(String((config.nsis as { include?: string }).include)).toMatch(/installer\.nsh$/);
     expect(JSON.stringify((config.dmg as { contents?: unknown }).contents)).toMatch(/About Memex services\.txt/);
     const without = builderConfig({ app: "hello", productName: "Memex Hello", files: ["main.mjs"] });
-    expect((without.nsis as { include?: string }).include).toBeUndefined();
+    // NSIS include is always present to set the per-user zero-space install folder; dmg services note is only added when services are bundled.
+    expect(String((without.nsis as { include?: string }).include)).toMatch(/installer\.nsh$/);
+    expect((without.dmg as { contents?: unknown }).contents).toBeUndefined();
   });
 
   it("reads the installer hook from the command line", () => {

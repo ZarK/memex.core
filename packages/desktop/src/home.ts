@@ -41,7 +41,8 @@ export function packagedInstallDirectory(input: { packaged: boolean; platform?: 
   const platform = input.platform ?? process.platform;
   if (!input.packaged || !input.exePath) return null;
   const p = pathApi(platform);
-  const exeDirectory = p.dirname(input.exePath);
+  const exePath = concretePath(input.exePath, platform);
+  const exeDirectory = p.dirname(exePath);
   const parts = exeDirectory.split(/[\\/]/).filter(Boolean);
   if (platform === "darwin" && parts.at(-1) === "MacOS" && parts.at(-2) === "Contents") {
     return p.resolve(exeDirectory, "..", "..");

@@ -28,13 +28,15 @@ for a release candidate), `latest-linux.yml` and the blockmaps. Each build job u
 (`UPDATE-FILES-<os>.txt` lists them), the release set joins them, and the draft release attaches them. See
 [Updates](../packages/desktop/README.md#updates).
 
-The installers are named `<Product.With.Dots>-<version>-<windows|macos|linux>-<arch>.<ext>`:
+The installers are named `<Product.With.Dots>-<version>-<windows|macos|linux>-<x64|arm64>.<ext>`:
 
-| System | Installer |
-| --- | --- |
-| Windows | `.exe` (NSIS, x64, per user, no administrator) |
-| macOS | `.dmg` (arm64) |
-| Linux | `.AppImage` and `.deb` (x64) |
+| System | Installer | Default install path |
+| --- | --- | --- |
+| Windows | `.exe` (NSIS, `x64` and `arm64`, per user, no elevation) | `%LOCALAPPDATA%\Memex\Programs\<Folder>\` |
+| macOS | `.dmg` (`arm64` and `x64`) | `/Applications/Memex<Folder>.app` (`Memex.app` for `home`) |
+| Linux | `.AppImage`, `.deb`, `.rpm`, and `.pkg.tar.zst` (`x64` and `arm64`) plus `PKGBUILD` | `/opt/memex/<app>/` with `/usr/bin/memex-<app>` (`/usr/bin/memex` for `home`) |
+
+Set the `RUNNER_PROFILE` repository variable (or `runner-profile` workflow input) to `github` (default), `avrea`, or `blacksmith` to choose the build runner pool across the five OS/architecture slots (`linux-x64`, `linux-arm64`, `win-x64`, `win-arm64`, and `macos-arm64` building both `osx-arm64` and `osx-x64`; `blacksmith` falls back to `windows-11-arm` for `win-arm64`).
 
 ## Signing
 

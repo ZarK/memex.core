@@ -1,28 +1,43 @@
-; The NSIS hooks of a Memex app that carries the shared services (Memex.Node, Memex.User) in resources\services.
-; memex-desktop pack includes this file when the app has services.json.
-;
-; Install: the app's own program copies the services into the per-user services folder
-; (%LOCALAPPDATA%\Memex\Services, or MEMEX_SERVICES_DIR) and lists the app as a client. A failure does not
-; stop the install: every start of the app installs them again.
-;
-; Uninstall: the app is no longer a client; when it was the last one, the services are drained and removed. Only the
-; services folder is touched, never ~/Memex or the pack store. An update runs the old uninstaller with --updated: then
-; the services stay, and the new installer adds its versions.
+; The NSIS hooks of every Memex desktop app:
+; 1. Default per-user install folder with zero spaces: %LOCALAPPDATA%\Memex\Programs\<Folder>\
+;    (unless upgrading an existing install in HKCU or overridden with /D=).
+; 2. Shared services hooks (when resources\services\services.json is bundled):
+;    - Install: copies the services into %LOCALAPPDATA%\Memex\Services (or MEMEX_SERVICES_DIR)
+;      and registers this app as a client. A failure never blocks installation.
+;    - Uninstall: removes this app as a client (except during --updated). Only the services folder
+;      is touched, never ~/Memex or the pack store.
+
+!macro customInit
+  ${if} $perUserInstallationFolder == ""
+    !insertmacro GetDParameter $R0
+    ${If} $R0 == ""
+      !ifdef MEMEX_INSTALL_FOLDER
+        StrCpy $INSTDIR "$LOCALAPPDATA\Memex\Programs\${MEMEX_INSTALL_FOLDER}"
+      !else
+        StrCpy $INSTDIR "$LOCALAPPDATA\Memex\Programs\${APP_FILENAME}"
+      !endif
+    ${EndIf}
+  ${endIf}
+!macroend
 
 !macro customInstall
-  DetailPrint "Installing the shared Memex services..."
-  ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --memex-services=install' $0
-  ${if} $0 != 0
-    DetailPrint "The shared Memex services were not installed (exit code $0); the app installs them at its next start."
+  ${if} ${FileExists} "$INSTDIR\resources\services\services.json"
+    DetailPrint "Installing the shared Memex services..."
+    ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --memex-services=install' $0
+    ${if} $0 != 0
+      DetailPrint "The shared Memex services were not installed (exit code $0); the app installs them at its next start."
+    ${endIf}
   ${endIf}
 !macroend
 
 !macro customUnInstall
   ${ifNot} ${isUpdated}
-    DetailPrint "Removing this app from the shared Memex services..."
-    ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --memex-services=uninstall' $0
-    ${if} $0 != 0
-      DetailPrint "The shared Memex services could not be updated (exit code $0)."
+    ${if} ${FileExists} "$INSTDIR\resources\services\services.json"
+      DetailPrint "Removing this app from the shared Memex services..."
+      ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --memex-services=uninstall' $0
+      ${if} $0 != 0
+        DetailPrint "The shared Memex services could not be updated (exit code $0)."
+      ${endIf}
     ${endIf}
   ${endIf}
 !macroend

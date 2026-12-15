@@ -9,19 +9,15 @@ name: Memex desktop release
 # job.workflow_sha, so one pin moves the workflow and its tools together. In memex.core itself they are the packages of
 # the commit under test.
 #
-# What it does: Linux gates (version and tag, build, typecheck, tests); installers on Windows (NSIS x64), macOS (dmg
-# arm64) and Linux (AppImage and deb x64) with the app.asar check; the per-platform SHA256SUMS; the extracted contents
-# of each build as a desktop-contents-<id> artifact; a smoke test of every installer on a clean GitHub runner; and one
-# checked SHA256SUMS.txt. A push of a v<X.Y.Z> or v<X.Y.Z>-rc.<N> tag also makes build provenance attestations when the
-# repository is public (GitHub makes them for private repositories only on Enterprise Cloud). This workflow never makes
-# a release: the app's workflow runs its own checks on the artifacts of the run, then calls
-# desktop-draft-release.yml with the outputs below. Every run keeps its installers as workflow artifacts for 7 days.
-# Nothing is signed yet: Windows builds are unsigned and macOS builds carry an ad-hoc signature until the Developer ID
-# and the Windows certificate are wired in; the release notes say how to open an unsigned app.
+# What it does: Linux gates (version and tag, build, typecheck, tests); installers across all six CPU targets:
+# Windows NSIS (x64, arm64), macOS dmg (arm64, x64), and Linux AppImage, deb, rpm, and pacman .pkg.tar.zst (x64, arm64)
+# with deterministic PKGBUILD and app.asar verification; per-target SHA256SUMS; extracted build contents; clean-runner
+# smoke tests across Windows, macOS (arm64 native and x64 via arch -x86_64), Ubuntu (.deb and .AppImage), Fedora
+# (dnf install .rpm), and Arch Linux (pacman -U .pkg.tar.zst); and one checked SHA256SUMS.txt.
 #
-# The macOS build runs on a GitHub runner, or with macos-runner: self-hosted on the release Mac (runner labels
-# self-hosted, macOS, ARM64, memex-release). The self-hosted runner is used only for a push of a v<X.Y.Z> tag, never
-# for a pull request, a branch or a manual run. See docs/desktop-release.md.
+# RUNNER_PROFILE (github default, avrea, blacksmith) selects the five build runner OS/arch slots (linux-x64,
+# linux-arm64, win-x64, win-arm64, macos-arm64 building both osx-arm64 and osx-x64; blacksmith falls back to
+# windows-11-arm for win-arm64). Self-hosted release Mac override applies only to pushed release tags.
 
 on:
   workflow_call:
@@ -59,6 +55,10 @@ on:
         description: More Ubuntu packages for the Linux build, separated by spaces
         type: string
         default: ""
+      runner-profile:
+        description: "Runner pool profile: github (default), avrea, or blacksmith (defaults to vars.RUNNER_PROFILE or github)"
+        type: string
+        default: ""
       macos-runner:
         description: "github, or self-hosted for the release Mac on a v<X.Y.Z> tag push"
         type: string
@@ -93,7 +93,7 @@ env:
 
 jobs:
   plan:
-    name: Plan (release or dry run)
+    name: Plan (release or dry run, runner profile)
     runs-on: ubuntu-24.04
     permissions: {}
     timeout-minutes: 5
@@ -101,14 +101,18 @@ jobs:
       release: ${{ steps.plan.outputs.release }}
       tag: ${{ steps.plan.outputs.tag }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
+      runner-profile: ${{ steps.plan.outputs.runner-profile }}
       build-matrix: ${{ steps.plan.outputs.build-matrix }}
+      smoke-matrix: ${{ steps.plan.outputs.smoke-matrix }}
     steps:
-      - name: Release or dry run, and where macOS builds
+      - name: Resolve release mode, RUNNER_PROFILE, and six-target matrices
         id: plan
         env:
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
+          INPUT_RUNNER_PROFILE: ${{ inputs.runner-profile }}
+          VAR_RUNNER_PROFILE: ${{ vars.RUNNER_PROFILE }}
           MACOS_RUNNER: ${{ inputs.macos-runner }}
         run: |
           set -euo pipefail
@@ -120,19 +124,60 @@ jobs:
             tag="$REF_NAME"
             case "$tag" in *-rc.*) prerelease=true ;; esac
           fi
-          case "$MACOS_RUNNER" in
-            github) macos='"macos-15"' ;;
-            self-hosted)
-              # The release Mac builds only a pushed v<X.Y.Z> tag; every other run builds on a GitHub runner.
-              if [ "$release" = true ]; then macos='["self-hosted","macOS","ARM64","memex-release"]'; else macos='"macos-15"'; fi ;;
-            *) echo "::error::macos-runner must be github or self-hosted."; exit 1 ;;
+
+          profile="${INPUT_RUNNER_PROFILE:-${VAR_RUNNER_PROFILE:-github}}"
+          case "$profile" in
+            github)
+              linux_x64='"ubuntu-24.04"'
+              linux_arm64='"ubuntu-24.04-arm"'
+              win_x64='"windows-2025"'
+              win_arm64='"windows-11-arm"'
+              macos_arm64='"macos-15"'
+              ;;
+            avrea)
+              linux_x64='"avrea-ubuntu-24.04-x64"'
+              linux_arm64='"avrea-ubuntu-24.04-arm64"'
+              win_x64='"avrea-windows-2025-x64"'
+              win_arm64='"avrea-windows-11-arm64"'
+              macos_arm64='"avrea-macos-15-arm64"'
+              ;;
+            blacksmith)
+              linux_x64='"blacksmith-4vcpu-ubuntu-2404"'
+              linux_arm64='"blacksmith-4vcpu-ubuntu-2404-arm"'
+              win_x64='"blacksmith-4vcpu-windows-2025"'
+              # Blacksmith does not offer Windows ARM64 runners; fall back to GitHub windows-11-arm.
+              win_arm64='"windows-11-arm"'
+              macos_arm64='"blacksmith-6vcpu-macos-15-arm64"'
+              ;;
+            *)
+              echo "::error::RUNNER_PROFILE must be github, avrea, or blacksmith (got '$profile')."
+              exit 1
+              ;;
           esac
-          matrix=$(printf '{"include":[{"id":"linux","runs-on":"ubuntu-24.04"},{"id":"windows","runs-on":"windows-2025"},{"id":"macos","runs-on":%s}]}' "$macos")
+
+          case "$MACOS_RUNNER" in
+            github) ;;
+            self-hosted)
+              # The release Mac builds only a pushed v<X.Y.Z> tag; every other run uses the profile runner.
+              if [ "$release" = true ]; then macos_arm64='["self-hosted","macOS","ARM64","memex-release"]'; fi ;;
+            *)
+              echo "::error::macos-runner must be github or self-hosted."
+              exit 1
+              ;;
+          esac
+
+          build_matrix=$(printf '{"include":[{"id":"linux-x64","os":"linux","arch":"x64","target":"linux-x64","runs-on":%s},{"id":"linux-arm64","os":"linux","arch":"arm64","target":"linux-arm64","runs-on":%s},{"id":"windows-x64","os":"windows","arch":"x64","target":"win-x64","runs-on":%s},{"id":"windows-arm64","os":"windows","arch":"arm64","target":"win-arm64","runs-on":%s},{"id":"macos-arm64","os":"macos","arch":"arm64","target":"osx-arm64","runs-on":%s},{"id":"macos-x64","os":"macos","arch":"x64","target":"osx-x64","runs-on":%s}]}' \
+            "$linux_x64" "$linux_arm64" "$win_x64" "$win_arm64" "$macos_arm64" "$macos_arm64")
+
+          smoke_matrix='{"include":[{"id":"linux-x64","os":"linux","arch":"x64","target":"linux-x64","runs-on":"ubuntu-24.04"},{"id":"linux-arm64","os":"linux","arch":"arm64","target":"linux-arm64","runs-on":"ubuntu-24.04-arm"},{"id":"windows-x64","os":"windows","arch":"x64","target":"win-x64","runs-on":"windows-2025"},{"id":"windows-arm64","os":"windows","arch":"arm64","target":"win-arm64","runs-on":"windows-11-arm"},{"id":"macos-arm64","os":"macos","arch":"arm64","target":"osx-arm64","runs-on":"macos-15"},{"id":"macos-x64","os":"macos","arch":"x64","target":"osx-x64","runs-on":"macos-15"}]}'
+
           echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
-          echo "build-matrix=$matrix" >> "$GITHUB_OUTPUT"
-          echo "Release: $release${tag:+ ($tag, prerelease: $prerelease)}. macOS builds on $macos."
+          echo "runner-profile=$profile" >> "$GITHUB_OUTPUT"
+          echo "build-matrix=$build_matrix" >> "$GITHUB_OUTPUT"
+          echo "smoke-matrix=$smoke_matrix" >> "$GITHUB_OUTPUT"
+          echo "Release: $release${tag:+ ($tag, prerelease: $prerelease)}. Runner profile: $profile. macOS builds on $macos_arm64."
 
   gates:
     name: Gates (version, build, typecheck, tests)
@@ -154,7 +199,7 @@ jobs:
           set -euo pipefail
           s="$RUNNER_TEMP/scratch"
           mkdir -p "$s"
-          for v in MEMEX_HOME MEMEX_ARCHIVE_HOME MEMEX_APPS_DIR MEMEX_PHOTOS_LIBRARY MEMEX_PACKS_DIR; do
+          for v in MEMEX_HOME MEMEX_ARCHIVE_HOME MEMEX_APPS_DIR MEMEX_PHOTOS_LIBRARY MEMEX_PACKS_DIR MEMEX_LOCAL_ROOT MEMEX_SERVICES_DIR; do
             echo "$v=$s/$v" >> "$GITHUB_ENV"
           done
       - name: Set up pnpm (the version in package.json)
@@ -229,7 +274,7 @@ jobs:
         shell: bash
     steps:
       - name: The release Mac builds only a pushed v<X.Y.Z> tag
-        if: runner.environment != 'github-hosted'
+        if: needs.plan.outputs.runner-profile == 'github' && runner.environment != 'github-hosted'
         env:
           RELEASE: ${{ needs.plan.outputs.release }}
           EVENT: ${{ github.event_name }}
@@ -247,14 +292,14 @@ jobs:
           set -euo pipefail
           s="$RUNNER_TEMP/scratch"
           mkdir -p "$s"
-          for v in MEMEX_HOME MEMEX_ARCHIVE_HOME MEMEX_APPS_DIR MEMEX_PHOTOS_LIBRARY MEMEX_PACKS_DIR; do
+          for v in MEMEX_HOME MEMEX_ARCHIVE_HOME MEMEX_APPS_DIR MEMEX_PHOTOS_LIBRARY MEMEX_PACKS_DIR MEMEX_LOCAL_ROOT MEMEX_SERVICES_DIR; do
             echo "$v=$s/$v" >> "$GITHUB_ENV"
           done
-      - name: Ubuntu packages
-        if: runner.os == 'Linux' && inputs.linux-packages != ''
+      - name: Ubuntu packaging tools (rpmbuild, zstd, xz-utils, and app packages)
+        if: runner.os == 'Linux'
         env:
           PACKAGES: ${{ inputs.linux-packages }}
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends $PACKAGES
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends rpm zstd xz-utils $PACKAGES
       - name: Set up pnpm (the version in package.json)
         uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
       - name: Set up Node
@@ -288,26 +333,29 @@ jobs:
           for tool in licenses desktop; do test -f "$core/packages/$tool/dist/bin.js"; done
           echo "MEMEX_CORE=$core" >> "$GITHUB_ENV"
           echo "Memex tools from memex.core $(git -C "$core" rev-parse HEAD)"
-      - name: Electron (the release zip of the installed electron package, checked by SHA-256)
+      - name: Electron (the release zip for target architecture, checked by SHA-256)
         working-directory: ${{ inputs.app-directory }}
-        run: node "$MEMEX_CORE/packages/desktop/dist/bin.js" fetch-electron
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: node "$MEMEX_CORE/packages/desktop/dist/bin.js" fetch-electron --arch "$ARCH"
       - name: Prepare
         if: inputs.prepare != ''
         working-directory: ${{ inputs.app-directory }}
         env:
           COMMANDS: ${{ inputs.prepare }}
         run: eval "$COMMANDS"
-      - name: Pack (CLI shims, electron-builder, the app.asar check, SHA256SUMS.txt)
+      - name: Pack (CLI shims, electron-builder, app.asar check, PKGBUILD, SHA256SUMS.txt)
         working-directory: ${{ inputs.app-directory }}
         env:
           MEMEX_RELEASE_TAG: ${{ needs.plan.outputs.tag }}
           RELEASE: ${{ needs.plan.outputs.release }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           if [ "$RELEASE" = true ]; then
-            node "$MEMEX_CORE/packages/desktop/dist/bin.js" pack --require-tag
+            node "$MEMEX_CORE/packages/desktop/dist/bin.js" pack --arch "$ARCH" --require-tag
           else
-            node "$MEMEX_CORE/packages/desktop/dist/bin.js" pack
+            node "$MEMEX_CORE/packages/desktop/dist/bin.js" pack --arch "$ARCH"
           fi
       - name: The contents of the build (app.asar with its first-party packages, CLI shims, notices)
         working-directory: ${{ inputs.app-directory }}
@@ -315,7 +363,6 @@ jobs:
           RELEASE_DIR: ${{ inputs.release-directory }}
         run: |
           set -euo pipefail
-          # The packages that are not from the registry (workspace, file, git) come from the nearest pnpm-lock.yaml.
           node "$MEMEX_CORE/packages/desktop/dist/bin.js" extract "$RELEASE_DIR" --out "$RUNNER_TEMP/contents"
       - name: Upload the contents of the build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -331,6 +378,7 @@ jobs:
           RELEASE_DIR: ${{ inputs.release-directory }}
           BASE: ${{ inputs.artifact-base }}
           ID: ${{ matrix.id }}
+          OS: ${{ matrix.os }}
         run: |
           set -euo pipefail
           staged="$RUNNER_TEMP/staged"
@@ -342,6 +390,9 @@ jobs:
             cp "$RELEASE_DIR/$name" "$staged/"
           done <<< "$names"
           cp "$RELEASE_DIR/SHA256SUMS.txt" "$staged/SHA256SUMS-$ID.txt"
+          if [ -f "$RELEASE_DIR/PKGBUILD" ]; then
+            cp "$RELEASE_DIR/PKGBUILD" "$staged/PKGBUILD-$ID"
+          fi
           # The update files that the installed app reads (an app with builder.updates): only plain file names.
           if [ -f "$RELEASE_DIR/UPDATE-FILES.txt" ]; then
             while IFS= read -r name; do
@@ -349,6 +400,9 @@ jobs:
               case "$name" in */* | *\\* | .*) echo "::error::$name is not a plain file name."; exit 1 ;; esac
               case "$name" in *.yml | *.blockmap) ;; *) echo "::error::$name is not an update file."; exit 1 ;; esac
               cp "$RELEASE_DIR/$name" "$staged/"
+              if [ "$OS" = windows ] && [[ "$name" == *.yml ]]; then
+                cp "$RELEASE_DIR/$name" "$staged/UPDATE-WIN-$ID-$name"
+              fi
             done < "$RELEASE_DIR/UPDATE-FILES.txt"
             cp "$RELEASE_DIR/UPDATE-FILES.txt" "$staged/UPDATE-FILES-$ID.txt"
           fi
@@ -365,21 +419,14 @@ jobs:
 
   smoke:
     name: Smoke test (${{ matrix.id }}, clean GitHub runner)
-    needs: build
+    needs: [plan, build]
     runs-on: ${{ matrix.runs-on }}
     permissions:
       contents: read
-    timeout-minutes: 30
+    timeout-minutes: 35
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - id: linux
-            runs-on: ubuntu-24.04
-          - id: windows
-            runs-on: windows-2025
-          - id: macos
-            runs-on: macos-15
+      matrix: ${{ fromJSON(needs.plan.outputs.smoke-matrix) }}
     defaults:
       run:
         shell: bash
@@ -428,33 +475,54 @@ jobs:
           set -euo pipefail
           ls -l
           if command -v sha256sum > /dev/null; then sha256sum -c "SHA256SUMS-$ID.txt"; else shasum -a 256 -c "SHA256SUMS-$ID.txt"; fi
-      - name: Linux desktop session (Xvfb, D-Bus)
+      - name: Linux desktop session (Xvfb, D-Bus, zstd)
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends xvfb xauth dbus dbus-user-session
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends xvfb xauth dbus dbus-user-session zstd
       - name: Install each installer and start the app (scratch folders)
         env:
           BASE: ${{ inputs.artifact-base }}
           TIMEOUT: ${{ inputs.smoke-timeout }}
           EXPECT: ${{ inputs.smoke-expect }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           installers="$RUNNER_TEMP/installers"
           work="$RUNNER_TEMP/smoke"
           mkdir -p "$work"
           desktop="$MEMEX_CORE/packages/desktop/dist/bin.js"
+
+          verify_container_smoke() {
+            local label=$1 result_dir=$2
+            node -e '
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const dir = process.argv[1];
+              const expectText = process.argv[2];
+              const resultFile = path.join(dir, "result.json");
+              if (!fs.existsSync(resultFile)) throw new Error("Missing result.json in " + dir);
+              const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+              if (!result.ok) throw new Error("Container smoke failed: " + (result.reason || "unknown"));
+              if (expectText) {
+                const txt = fs.readFileSync(path.join(dir, "window.txt"), "utf8");
+                if (!txt.includes(expectText)) throw new Error("Missing expected text in window.txt: " + expectText);
+              }
+              console.log("Container smoke OK:", JSON.stringify(result));
+            ' "$result_dir" "$EXPECT"
+            echo "=== $label result:"
+            cat "$result_dir/result.json"
+          }
+
           smoke() {
             local label=$1 program=$2
             shift 2
-            # Every Memex folder the app could use is a scratch folder of this run.
             local root="$work/$label/scratch"
             mkdir -p "$root"
-            for v in MEMEX_HOME MEMEX_ARCHIVE_HOME MEMEX_APPS_DIR MEMEX_PHOTOS_LIBRARY MEMEX_PACKS_DIR; do export "$v=$root/$v"; done
+            for v in MEMEX_HOME MEMEX_ARCHIVE_HOME MEMEX_APPS_DIR MEMEX_PHOTOS_LIBRARY MEMEX_PACKS_DIR MEMEX_LOCAL_ROOT MEMEX_SERVICES_DIR; do export "$v=$root/$v"; done
             if [ "$RUNNER_OS" = Windows ]; then program=$(cygpath -w "$program"); fi
             echo "=== $label: $program"
-            local check=(smoke --program "$program" --out "$work/$label/result" --timeout "$TIMEOUT")
+            local check=(smoke --program "$program" --out "$work/$label/result" --arch "$ARCH" --timeout "$TIMEOUT")
             if [ -n "$EXPECT" ]; then check+=(--expect "$EXPECT"); fi
             if [ "$RUNNER_OS" = Linux ]; then
-              # A desktop session with its own D-Bus session bus and an X display; no GPU, so Chromium draws in software.
               dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" node "$desktop" "${check[@]}" -- --disable-gpu "$@"
             else
               node "$desktop" "${check[@]}" -- "$@"
@@ -463,20 +531,22 @@ jobs:
             echo "--- the shell's events"
             cat "$work/$label/result/events.jsonl"
           }
+
           case "$RUNNER_OS" in
             Windows)
-              exe=$(ls "$installers/$BASE"-*-windows-x64.exe)
+              exe=$(ls "$installers/$BASE"-*-windows-"$ARCH".exe)
               target="$work/installed"
-              # NSIS per user and silent, into a scratch folder (/D must be the last argument, unquoted). Git Bash must
-              # not turn the switches into paths.
               MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$exe" /S "/D=$(cygpath -w "$target")"
               program=$(find "$target" -maxdepth 1 -name '*.exe' ! -iname 'Uninstall*' | head -1)
               [ -n "$program" ] || { echo "::error::The installer put no program into $target."; ls -l "$target" || true; exit 1; }
+              case "$(basename "$program")" in
+                *" "*) echo "::error::Windows executable name contains a space: $(basename "$program")"; exit 1 ;;
+              esac
               ls -l "$target" "$target/resources" "$target/resources/bin" || true
-              smoke nsis "$program"
+              smoke "nsis-$ARCH" "$program"
               ;;
             macOS)
-              dmg=$(ls "$installers/$BASE"-*-macos-arm64.dmg)
+              dmg=$(ls "$installers/$BASE"-*-macos-"$ARCH".dmg)
               mount="$work/dmg"
               mkdir -p "$mount" "$work/installed"
               hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount"
@@ -484,22 +554,113 @@ jobs:
               ditto "$app" "$work/installed/$(basename "$app")"
               hdiutil detach "$mount"
               app="$work/installed/$(basename "$app")"
+              case "$(basename "$app")" in
+                *" "*) echo "::error::macOS bundle name contains a space: $(basename "$app")"; exit 1 ;;
+              esac
+              display_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Contents/Info.plist")
+              echo "macOS bundle: $(basename "$app") (CFBundleDisplayName=$display_name)"
               codesign --verify --deep --strict --verbose=2 "$app"
               codesign -dv "$app" 2>&1 | grep -E '^(Identifier|Signature|CodeDirectory|Runtime)' || true
               program="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
-              smoke dmg "$program"
+              if [ "$ARCH" = x64 ] && [ ! -f /Library/Apple/usr/share/rosetta/rosetta ]; then
+                softwareupdate --install-rosetta --agree-to-license || true
+              fi
+              smoke "dmg-$ARCH" "$program"
               ;;
             Linux)
-              deb=$(ls "$installers/$BASE"-*-linux-x64.deb)
-              appimage=$(ls "$installers/$BASE"-*-linux-x64.AppImage)
+              deb=$(ls "$installers/$BASE"-*-linux-"$ARCH".deb)
+              appimage=$(ls "$installers/$BASE"-*-linux-"$ARCH".AppImage)
+              rpm=$(ls "$installers/$BASE"-*-linux-"$ARCH".rpm)
+              pkg=$(ls "$installers/$BASE"-*-linux-"$ARCH".pkg.tar.zst)
+
+              echo "=== Linux deb ($ARCH)"
               sudo apt-get install -y -q "$deb"
               entry=$(dpkg -L "$(dpkg-deb -f "$deb" Package)" | grep '\.desktop$' | head -1)
+              cat "$entry"
+              grep -q -- '--ozone-platform-hint=auto' "$entry" || { echo "::error::.desktop missing --ozone-platform-hint=auto"; exit 1; }
+              grep -qE '^StartupWMClass=memex-' "$entry" || { echo "::error::.desktop missing StartupWMClass=memex-<app>"; exit 1; }
               program=$(sed -n 's/^Exec=\("[^"]*"\|[^ ]*\).*/\1/p' "$entry" | head -1 | tr -d '"')
-              smoke deb "$program"
+              case "$program" in
+                /opt/memex/*) ;;
+                *) echo "::error::deb Exec path is not under /opt/memex/: $program"; exit 1 ;;
+              esac
+              smoke "deb-$ARCH" "$program"
+
+              echo "=== Linux AppImage ($ARCH)"
               cp "$appimage" "$work/app.AppImage"
               chmod +x "$work/app.AppImage"
               export APPIMAGE_EXTRACT_AND_RUN=1
-              smoke appimage "$work/app.AppImage"
+              smoke "appimage-$ARCH" "$work/app.AppImage"
+
+              echo "=== Fedora container dnf install .rpm ($ARCH)"
+              mkdir -p "$work/fedora-rpm/result"
+              chmod 777 "$work/fedora-rpm" "$work/fedora-rpm/result"
+              docker run --rm \
+                -v "$installers:/installers:ro" \
+                -v "$work/fedora-rpm:/work" \
+                -e RPM_FILE="/installers/$(basename "$rpm")" \
+                -e SMOKE_EXPECT="$EXPECT" \
+                -e SMOKE_TIMEOUT="$TIMEOUT" \
+                fedora:latest bash -euo pipefail -c '
+                  dnf install -y -q xorg-x11-server-Xvfb dbus-daemon dbus-x11 alsa-lib mesa-libGBM "$RPM_FILE"
+                  entry=$(rpm -qlp "$RPM_FILE" | grep "\.desktop$" | head -1)
+                  cat "$entry"
+                  grep -q -- "--ozone-platform-hint=auto" "$entry"
+                  grep -qE "^StartupWMClass=memex-" "$entry"
+                  program=$(sed -n "s/^Exec=\(\"[^\"]*\"\|[^ ]*\).*/\1/p" "$entry" | head -1 | tr -d "\"")
+                  case "$program" in /opt/memex/*) ;; *) echo "Unexpected rpm path: $program"; exit 1 ;; esac
+                  exec_name=$(basename "$program")
+                  test -L "/usr/bin/$exec_name"
+                  mkdir -p /work/scratch
+                  for v in MEMEX_HOME MEMEX_ARCHIVE_HOME MEMEX_APPS_DIR MEMEX_PHOTOS_LIBRARY MEMEX_PACKS_DIR MEMEX_LOCAL_ROOT MEMEX_SERVICES_DIR; do
+                    export "$v=/work/scratch/$v"
+                  done
+                  export MEMEX_DESKTOP_SMOKE=/work/result
+                  if [ -n "$SMOKE_EXPECT" ]; then export MEMEX_DESKTOP_SMOKE_EXPECT="$SMOKE_EXPECT"; fi
+                  timeout "$SMOKE_TIMEOUT" dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" "$program" --no-sandbox --disable-gpu
+                '
+              verify_container_smoke "fedora-rpm-$ARCH" "$work/fedora-rpm/result"
+
+              echo "=== Arch Linux .pkg.tar.zst ($ARCH)"
+              if [ "$ARCH" = x64 ]; then
+                mkdir -p "$work/arch-pacman/result"
+                chmod 777 "$work/arch-pacman" "$work/arch-pacman/result"
+                docker run --rm \
+                  -v "$installers:/installers:ro" \
+                  -v "$work/arch-pacman:/work" \
+                  -e PKG_FILE="/installers/$(basename "$pkg")" \
+                  -e SMOKE_EXPECT="$EXPECT" \
+                  -e SMOKE_TIMEOUT="$TIMEOUT" \
+                  archlinux:latest bash -euo pipefail -c '
+                    pacman -Sy --noconfirm --needed xorg-server-xvfb dbus alsa-lib
+                    pacman -U --noconfirm "$PKG_FILE"
+                    entry=$(find /usr/share/applications -maxdepth 1 -name "memex-*.desktop" | head -1)
+                    cat "$entry"
+                    grep -q -- "--ozone-platform-hint=auto" "$entry"
+                    grep -qE "^StartupWMClass=memex-" "$entry"
+                    program=$(sed -n "s/^Exec=\(\"[^\"]*\"\|[^ ]*\).*/\1/p" "$entry" | head -1 | tr -d "\"")
+                    case "$program" in /opt/memex/*) ;; *) echo "Unexpected pacman path: $program"; exit 1 ;; esac
+                    exec_name=$(basename "$program")
+                    test -L "/usr/bin/$exec_name"
+                    mkdir -p /work/scratch
+                    for v in MEMEX_HOME MEMEX_ARCHIVE_HOME MEMEX_APPS_DIR MEMEX_PHOTOS_LIBRARY MEMEX_PACKS_DIR MEMEX_LOCAL_ROOT MEMEX_SERVICES_DIR; do
+                      export "$v=/work/scratch/$v"
+                    done
+                    export MEMEX_DESKTOP_SMOKE=/work/result
+                    if [ -n "$SMOKE_EXPECT" ]; then export MEMEX_DESKTOP_SMOKE_EXPECT="$SMOKE_EXPECT"; fi
+                    timeout "$SMOKE_TIMEOUT" dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" "$program" --no-sandbox --disable-gpu
+                  '
+                verify_container_smoke "arch-pacman-$ARCH" "$work/arch-pacman/result"
+              else
+                # Official archlinux:latest container image is x86_64-only; verify .PKGINFO and packaged layout for aarch64.
+                tar --zstd -xOf "$pkg" .PKGINFO | tee "$work/PKGINFO"
+                grep -q '^arch = aarch64$' "$work/PKGINFO"
+                tar --zstd -tf "$pkg" | grep -q '^opt/memex/'
+                desktop_member=$(tar --zstd -tf "$pkg" | grep '\.desktop$' | head -1)
+                tar --zstd -xOf "$pkg" "$desktop_member" | tee "$work/pacman-desktop"
+                grep -q -- '--ozone-platform-hint=auto' "$work/pacman-desktop"
+                grep -qE '^StartupWMClass=memex-' "$work/pacman-desktop"
+              fi
               ;;
           esac
       - name: Upload the smoke results (a picture and the text of the first page)
@@ -512,7 +673,7 @@ jobs:
           retention-days: 7
 
   release-set:
-    name: Release set (SHA256SUMS.txt over every installer)
+    name: Release set (SHA256SUMS.txt and PKGBUILD over all six targets)
     needs: [plan, gates, build, smoke]
     runs-on: ubuntu-24.04
     permissions:
@@ -548,23 +709,64 @@ jobs:
           git -C "$core" -c advice.detachedHead=false checkout --quiet "$sha"
           (cd "$core" && pnpm install --frozen-lockfile --ignore-scripts && pnpm --filter "@tjalve/memex-desktop..." build)
           echo "MEMEX_CORE=$core" >> "$GITHUB_ENV"
-      - name: Download the installers of every platform
+      - name: Download the installers of every target
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: desktop-@(linux|windows|macos)
+          pattern: desktop-@(linux|windows|macos)-@(x64|arm64)
           path: ${{ runner.temp }}/set
           merge-multiple: true
-      - name: One SHA256SUMS.txt, checked against every installer
+      - name: One SHA256SUMS.txt, combined PKGBUILD, and merged update files
         working-directory: ${{ runner.temp }}/set
         env:
           BASE: ${{ inputs.artifact-base }}
+          APP_DIR: ${{ github.workspace }}/${{ inputs.app-directory }}
         run: |
           set -euo pipefail
           node "$MEMEX_CORE/packages/desktop/dist/bin.js" checksums . --base "$BASE" --merge
           mkdir -p ../release-set
           while IFS= read -r name; do cp "$name" ../release-set/; done < <(sed -E 's/^[0-9a-f]{64}  //' SHA256SUMS.txt)
           cp SHA256SUMS.txt ../release-set/
-          # The update files of every platform (the lists UPDATE-FILES-<os>.txt), beside the installers.
+
+          # Generate one combined x86_64 + aarch64 PKGBUILD from the verified release artifacts.
+          meta=$(node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            import { pathToFileURL } from "node:url";
+            const appDir = process.argv[1];
+            const cfg = (await import(pathToFileURL(path.join(appDir, "memex-desktop.config.mjs")).href)).default;
+            const pkg = JSON.parse(fs.readFileSync(path.join(appDir, "package.json"), "utf8"));
+            const homepage = cfg.builder.homepage ?? pkg.homepage ?? "https://memex.to";
+            const releaseUrl = cfg.builder.updates
+              ? `https://github.com/${cfg.builder.updates.owner}/${cfg.builder.updates.repo}/releases/download/v${pkg.version}`
+              : `${homepage.replace(/\/+$/, "")}/releases/download/v${pkg.version}`;
+            console.log(JSON.stringify({
+              app: cfg.builder.app,
+              productName: cfg.builder.productName,
+              version: pkg.version,
+              description: pkg.description ?? cfg.builder.productName,
+              homepage,
+              license: pkg.license ?? "MIT",
+              releaseUrl,
+            }));
+          ' "$APP_DIR")
+          app=$(node -e 'console.log(JSON.parse(process.argv[1]).app)' "$meta")
+          product=$(node -e 'console.log(JSON.parse(process.argv[1]).productName)' "$meta")
+          version=$(node -e 'console.log(JSON.parse(process.argv[1]).version)' "$meta")
+          description=$(node -e 'console.log(JSON.parse(process.argv[1]).description)' "$meta")
+          homepage=$(node -e 'console.log(JSON.parse(process.argv[1]).homepage)' "$meta")
+          license=$(node -e 'console.log(JSON.parse(process.argv[1]).license)' "$meta")
+          release_url=$(node -e 'console.log(JSON.parse(process.argv[1]).releaseUrl)' "$meta")
+          node "$MEMEX_CORE/packages/desktop/dist/bin.js" pkgbuild ../release-set \
+            --app "$app" \
+            --product "$product" \
+            --version "$version" \
+            --base "$BASE" \
+            --homepage "$homepage" \
+            --release-url "$release_url" \
+            --description "$description" \
+            --license "$license"
+
+          # Copy update files and merge Windows x64 + arm64 update YAML manifests into one file.
           for list in UPDATE-FILES-*.txt; do
             [ -e "$list" ] || continue
             while IFS= read -r name; do
@@ -575,10 +777,25 @@ jobs:
               cp "$name" ../release-set/
             done < "$list"
           done
+          shopt -s nullglob
+          win_ymls=(UPDATE-WIN-windows-*.yml)
+          if [ "${#win_ymls[@]}" -gt 0 ]; then
+            win_target=$(printf '%s\n' "${win_ymls[0]}" | sed -E 's/^UPDATE-WIN-windows-(x64|arm64)-//')
+            node "$MEMEX_CORE/packages/desktop/dist/bin.js" merge-updates --out "../release-set/$win_target" --version "$version" "${win_ymls[@]}"
+          fi
+          shopt -u nullglob
+
           cd ../release-set
           sha256sum -c SHA256SUMS.txt
           ls -l
-          for os in windows macos linux; do ls | grep -q -- "-$os-" || { echo "::error::No $os installer in the set."; exit 1; }; done
+          for target in windows-x64 windows-arm64 macos-arm64 macos-x64 linux-x64 linux-arm64; do
+            ls | grep -q -- "-$target\." || { echo "::error::No $target installer in the set."; exit 1; }
+          done
+          for ext in AppImage deb rpm pkg.tar.zst; do
+            ls | grep -q -- "-linux-x64\.$ext$" || { echo "::error::No linux-x64 $ext package in the set."; exit 1; }
+            ls | grep -q -- "-linux-arm64\.$ext$" || { echo "::error::No linux-arm64 $ext package in the set."; exit 1; }
+          done
+          test -f PKGBUILD
       - name: Upload the release set
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
