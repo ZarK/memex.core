@@ -1,25 +1,41 @@
+import { X509Certificate } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrowserWindow, Menu, app, dialog, ipcMain, protocol, safeStorage, session, shell, type MenuItemConstructorOptions } from "electron";
 import { currentMemexPaths, electronPaths, isAppId, markCacheFolder } from "@tjalve/memex-storage";
 import { desktopProgram } from "./cli-shim.js";
-import { checkSafeStorage, cookieKeyFailureNeedsNewProcess, setTokenCookie, tokenCookieDetails } from "./cookie.js";
+import { checkSafeStorage, cookieKeyFailureNeedsNewProcess, remoteTokenCookieDetails, setTokenCookie, tokenCookieDetails } from "./cookie.js";
+import { FOLDER_PICKER_CHANNEL, handlePickFolderRequest } from "./folder-picker.js";
 import { assertOutsideInstall, packagedInstallDirectory, type ShellPaths } from "./home.js";
+import { createMdnsBrowser, type MdnsBrowser, type MdnsBrowserOptions } from "./mdns.js";
 import {
   ABOUT_URL,
   CRASH_URL,
+  RECONNECT_URL,
   SHELL_CSP,
   SHELL_SCHEME,
   STARTING_URL,
   aboutPageHtml,
   crashPageHtml,
   parseNotices,
+  reconnectPageHtml,
   startingPageHtml,
   type AboutInfo,
   type NoticesFile,
+  type ReconnectInfo,
 } from "./pages.js";
-import { isAllowedAppUrl, isAllowedExternalUrl, type ReadyAnnouncement } from "./ready-line.js";
+import { isAllowedAppUrl, isAllowedExternalUrl, isAllowedRemoteAppUrl, parseRemoteGatewayUrl, type ReadyAnnouncement } from "./ready-line.js";
+import {
+  RemoteConnectionController,
+  probeRemoteGateway,
+  readRemoteConnection,
+  remoteConnectionFilePath,
+  unsealRemoteToken,
+  verifyCertificatePin,
+  type ConnectionMode,
+  type RemoteGatewayConfig,
+} from "./remote.js";
 import { installServices, servicesAction, uninstallServices, type InstallServicesResult, type UninstallServicesResult } from "./services.js";
 import { DESKTOP_ENV } from "./server.js";
 import { UpdateController, parseUpdateFeed, updateSupport, type UpdateFeed, type UpdateSettings, type UpdateState, type UpdaterLike } from "./updates.js";
@@ -54,6 +70,11 @@ export type ShellEvent =
   | { type: "services-failed"; error: string }
   | { type: "update-state"; state: UpdateState; settings: UpdateSettings }
   | { type: "updates-unavailable"; reason: string }
+  | { type: "remote-connected"; url: string; friendlyName: string; version: string }
+  | { type: "remote-unreachable"; reconnect: ReconnectInfo; window: BrowserWindow }
+  | { type: "connection-mode-changed"; mode: ConnectionMode }
+  | { type: "change-connection-requested" }
+  | { type: "folder-picked"; path: string | null }
   | { type: "quit-requested"; from: "crash-screen" | "menu" | "api" };
 
 export interface DesktopAppOptions {
@@ -106,14 +127,23 @@ export interface DesktopAppOptions {
    * no updates. Updates run only in an installed app: Windows, and Linux as an AppImage.
    */
   updates?: false | UpdateFeed;
+  /** Timeout for probing a paired remote HTTPS gateway. Defaults to 5 seconds. */
+  remoteTimeoutMs?: number;
+  /** Automatic retry interval when a paired remote gateway is unreachable. Defaults to 10 seconds. */
+  remoteRetryIntervalMs?: number;
+  /** Called when the user selects "Change connection..." from the reconnect diagnostics page. */
+  onChangeConnection?: () => void | Promise<void>;
 }
 
 export interface DesktopShell {
   readonly window: BrowserWindow | null;
   readonly server: RunningServer | null;
   readonly logFile: string;
+  readonly mode: ConnectionMode;
   /** Stops the server if it runs, starts it again and loads the app. */
   restart(): Promise<void>;
+  /** Creates an on-demand mDNS browser for the "Connect to another computer" picker. Starts no sockets until start(). */
+  browseMdnsGateways(options?: MdnsBrowserOptions): MdnsBrowser;
   showAbout(): BrowserWindow;
   quit(): void;
   /** The update controller, or null when the app has no updates (not installed, no feed, off for this build). */
@@ -212,7 +242,7 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
   const smokeStep = (recorder: SmokeRecorder, event: ShellEvent) => {
     recorder.event(event as { type: string } & Record<string, unknown>);
     let outcome: SmokeOutcome | null = null;
-    if (event.type === "page-loaded" && port !== null && isAllowedAppUrl(event.url, port)) outcome = pageOutcome(event.status);
+    if (event.type === "page-loaded" && isAllowedCurrentAppUrl(event.url)) outcome = pageOutcome(event.status);
     else if (event.type === "crash-screen") outcome = { ok: false, reason: event.reason };
     else if (event.type === "single-instance-refused") outcome = { ok: false, reason: "Another instance of the app runs." };
     if (!outcome) return;
@@ -252,7 +282,10 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
   let aboutWindow: BrowserWindow | null = null;
   let server: RunningServer | null = null;
   let port: number | null = null;
+  let mode: ConnectionMode = "local";
+  let activeRemote: RemoteGatewayConfig | null = null;
   let crashHtml = "";
+  let reconnectHtml = "";
   let aboutHtml = "";
   let shuttingDown = false;
   let quitReady = false;
@@ -261,6 +294,77 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
   let relaunchOnRestart = false;
   let firstShow = true;
   let updates: UpdateController | null = null;
+
+  const remoteFile = remoteConnectionFilePath(paths.state);
+  const isAllowedCurrentAppUrl = (url: string): boolean => {
+    if (port !== null && isAllowedAppUrl(url, port)) return true;
+    if (activeRemote !== null && isAllowedRemoteAppUrl(url, activeRemote.url, options.app)) return true;
+    return false;
+  };
+  const remoteController = new RemoteConnectionController({
+    file: remoteFile,
+    app: options.app,
+    productName,
+    retryIntervalMs: options.remoteRetryIntervalMs,
+    probe: (cfg) => probeRemoteGateway(cfg, options.app, { timeoutMs: options.remoteTimeoutMs }),
+    onConnected: async ({ config, version }) => {
+      if (shuttingDown) return;
+      if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
+      const ses = mainWindow.webContents.session;
+      let token: string;
+      try {
+        token = await unsealRemoteToken(safeStorage, config.encryptedToken);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log(`Remote credential could not be decrypted: ${message}`);
+        await showReconnect({
+          productName,
+          app: options.app,
+          friendlyName: config.friendlyName,
+          gatewayUrl: config.url,
+          lanIps: config.lanIps,
+          vpnIps: config.vpnIps,
+          hardwareSummary: config.hardwareSummary,
+          appVersion: config.appVersion,
+          itemCount: config.itemCount ?? null,
+          lastConnectedAt: config.lastConnectedAt ?? null,
+          reason: `Stored remote credential could not be decrypted: ${message}`,
+          reasonCode: "auth_failed",
+        });
+        return;
+      }
+      try {
+        await setTokenCookie(() => ses.cookies.set(remoteTokenCookieDetails(options.app, config.url, token)), options.cookieTimeoutMs ?? 60_000);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log(`Remote session cookie was not stored: ${message}`);
+        await showCrash(message, undefined, []);
+        return;
+      }
+      activeRemote = config;
+      mode = "remote";
+      reconnectHtml = "";
+      log(`Connected to paired remote gateway ${config.url} (${config.friendlyName}, version ${version}).`);
+      emit({ type: "remote-connected", url: config.url, friendlyName: config.friendlyName, version });
+      await mainWindow.loadURL(config.url).catch((error: unknown) => {
+        log(`The remote app page did not load: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    },
+    onUnreachable: async (reconnect) => {
+      if (shuttingDown) return;
+      await showReconnect(reconnect);
+    },
+    onUseLocal: async () => {
+      activeRemote = null;
+      mode = "local";
+      reconnectHtml = "";
+      emit({ type: "connection-mode-changed", mode: "local" });
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        await mainWindow.loadURL(STARTING_URL).catch(() => undefined);
+      }
+      await launchLocal();
+    },
+  });
 
   const focus = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -293,7 +397,7 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
       return { action: "deny" };
     });
     const guard = (event: { preventDefault(): void }, url: string) => {
-      if (port !== null && isAllowedAppUrl(url, port)) return;
+      if (isAllowedCurrentAppUrl(url)) return;
       event.preventDefault();
       const opened = external(url);
       log(`A navigation away from the app was refused${opened ? "; the link opens in the browser" : ""}: ${url}`);
@@ -311,13 +415,15 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
   app.on("activate", () => {
     if (!mainWindow || mainWindow.isDestroyed()) {
       mainWindow = createMainWindow();
-      if (port !== null && server && !server.exited) void loadApp();
-      else void mainWindow.loadURL(crashHtml ? CRASH_URL : STARTING_URL);
+      if (mode === "remote" && activeRemote) void mainWindow.loadURL(activeRemote.url);
+      else if (port !== null && server && !server.exited) void loadApp();
+      else void mainWindow.loadURL(crashHtml ? CRASH_URL : reconnectHtml ? RECONNECT_URL : STARTING_URL);
     } else focus();
   });
 
   app.on("before-quit", (event) => {
     shuttingDown = true;
+    remoteController.dispose();
     if (quitReady || !server || server.exited) return;
     event.preventDefault();
     const running = server;
@@ -374,6 +480,17 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
     return win;
   }
 
+  async function showReconnect(reconnect: ReconnectInfo): Promise<void> {
+    port = null;
+    reconnectHtml = reconnectPageHtml(reconnect);
+    log(`Reconnect screen for ${reconnect.friendlyName} (${reconnect.gatewayUrl}): ${reconnect.reason}`);
+    if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
+    const win = mainWindow;
+    await win.loadURL(RECONNECT_URL).catch((error: unknown) => log(`The reconnect screen did not load: ${String(error)}`));
+    if (!win.isVisible()) win.show();
+    emit({ type: "remote-unreachable", reconnect, window: win });
+  }
+
   async function showCrash(reason: string, code: number | null | undefined, output: string[]): Promise<void> {
     port = null;
     crashHtml = crashPageHtml({ productName, reason, code, output, logFile });
@@ -401,6 +518,27 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
   }
 
   async function launch(): Promise<void> {
+    if (shuttingDown) return;
+    let connection;
+    try {
+      connection = await readRemoteConnection(remoteFile, options.app);
+    } catch (error) {
+      log(`Could not read remote-connection.json, falling back to local mode: ${error instanceof Error ? error.message : String(error)}`);
+      connection = null;
+    }
+    if (connection && connection.mode === "remote" && connection.remote) {
+      mode = "remote";
+      activeRemote = connection.remote;
+      log(`Connecting to paired remote computer ${connection.remote.friendlyName} (${connection.remote.url}); skipping local server.`);
+      await remoteController.connect(connection.remote);
+      return;
+    }
+    mode = "local";
+    activeRemote = null;
+    await launchLocal();
+  }
+
+  async function launchLocal(): Promise<void> {
     if (shuttingDown) return;
     const spec = typeof options.server === "function" ? options.server(context()) : options.server;
     log(`Starting the ${spec.kind} server.`);
@@ -476,10 +614,12 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
       return;
     }
     launching = (async () => {
+      remoteController.cancelRetry();
       const previous = server;
       server = null;
       port = null;
       crashHtml = "";
+      reconnectHtml = "";
       if (previous && !previous.exited) {
         log("Stopping the server for a restart.");
         await previous.stop();
@@ -674,9 +814,34 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
       callback(ok);
     });
     ses.setPermissionCheckHandler((_contents, permission) => allowed.has(permission));
+    ses.setCertificateVerifyProc((request, callback) => {
+      const target = remoteController.config ?? activeRemote;
+      if (target && target.certPinSha256) {
+        const parsed = parseRemoteGatewayUrl(target.url, options.app);
+        if (parsed && request.hostname.toLowerCase() === parsed.hostname.toLowerCase()) {
+          try {
+            const cert = new X509Certificate(request.certificate.data);
+            callback(verifyCertificatePin(cert.raw, target.certPinSha256) ? 0 : -2);
+          } catch {
+            callback(-2);
+          }
+          return;
+        }
+      }
+      callback(-3);
+    });
     ses.protocol.handle(SHELL_SCHEME, (request) => {
       const { pathname } = new URL(request.url);
-      const html = pathname === "/crash" ? crashHtml : pathname === "/about" ? aboutHtml : pathname === "/starting" ? startingPageHtml(productName) : "";
+      const html =
+        pathname === "/crash"
+          ? crashHtml
+          : pathname === "/reconnect"
+            ? reconnectHtml
+            : pathname === "/about"
+              ? aboutHtml
+              : pathname === "/starting"
+                ? startingPageHtml(productName)
+                : "";
       if (!html) return new Response("Not found", { status: 404 });
       return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": SHELL_CSP } });
     });
@@ -697,6 +862,41 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
       log(problem ? `The notices folder ${folder} did not open: ${problem}` : `Opened the notices folder ${folder}.`);
       emit({ type: "notices-opened", folder, ok: problem === "" });
       return problem === "";
+    });
+    ipcMain.handle("memex-shell:retry-remote", (event) => {
+      if (!isShellPage(event.senderFrame?.url) || event.sender !== mainWindow?.webContents) return false;
+      void remoteController.retryNow();
+      return true;
+    });
+    ipcMain.handle("memex-shell:change-connection", (event) => {
+      if (!isShellPage(event.senderFrame?.url) || event.sender !== mainWindow?.webContents) return false;
+      emit({ type: "change-connection-requested" });
+      void options.onChangeConnection?.();
+      return true;
+    });
+    ipcMain.handle("memex-shell:use-local-library", (event) => {
+      if (!isShellPage(event.senderFrame?.url) || event.sender !== mainWindow?.webContents) return false;
+      void remoteController.useLocalLibrary();
+      return true;
+    });
+    ipcMain.handle(FOLDER_PICKER_CHANNEL, async (event, rawOptions?: { title?: unknown }) => {
+      const chosen = await handlePickFolderRequest(
+        {
+          localPort: mode === "local" ? port : null,
+          window: mainWindow,
+          windowDestroyed: mainWindow ? mainWindow.isDestroyed() : true,
+          windowWebContents: mainWindow?.webContents ?? null,
+          showOpenDialog: (win, dialogOptions) => dialog.showOpenDialog(win, dialogOptions),
+        },
+        {
+          sender: event.sender,
+          senderFrameUrl: event.senderFrame?.url,
+          isMainFrame: event.senderFrame ? event.senderFrame.parent === null : false,
+          options: rawOptions,
+        },
+      );
+      emit({ type: "folder-picked", path: chosen });
+      return chosen;
     });
     buildMenu();
     mainWindow = createMainWindow();
@@ -720,8 +920,12 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
     get server() {
       return server;
     },
+    get mode() {
+      return mode;
+    },
     logFile,
     restart,
+    browseMdnsGateways: (mdnsOptions?: MdnsBrowserOptions): MdnsBrowser => createMdnsBrowser(mdnsOptions),
     showAbout,
     quit: () => requestQuit("api"),
     get updates() {

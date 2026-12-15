@@ -4,7 +4,9 @@
  */
 export const SHELL_SCHEME = "memex-shell";
 export const CRASH_URL = `${SHELL_SCHEME}://app/crash`;
+export const RECONNECT_URL = `${SHELL_SCHEME}://app/reconnect`;
 export const ABOUT_URL = `${SHELL_SCHEME}://app/about`;
+export const RECONNECT_RETRY_MS = 10_000;
 export const SHELL_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
 
 export function escapeHtml(value: unknown): string {
@@ -33,6 +35,10 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 ul { padding: 0; list-style: none; margin: 0; }
 li { border-top: 1px solid var(--line); padding: 8px 0; }
 li .name { font-weight: 600; }
+dl.details { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; margin: 16px 0; }
+dl.details dt { color: var(--muted); font-weight: 600; }
+dl.details dd { margin: 0; word-break: break-word; }
+.code { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 a { color: var(--accent); }
 `;
 
@@ -79,6 +85,78 @@ ${info.logFile ? `<p class="muted">Log file: ${escapeHtml(info.logFile)}</p>` : 
 document.getElementById('restart').addEventListener('click', () => window.memexShell.restart());
 document.getElementById('quit').addEventListener('click', () => window.memexShell.quit());`;
   return page(`${info.productName} stopped working`, body, script);
+}
+
+export interface ReconnectInfo {
+  productName: string;
+  app: string;
+  /** Friendly name of the paired remote computer. */
+  friendlyName: string;
+  /** Full remote gateway URL (https://<host>:<port>/<app>/). */
+  gatewayUrl: string;
+  /** Last-known LAN IP addresses of the paired computer. */
+  lanIps?: string[];
+  /** Last-known VPN/Tailscale IP addresses of the paired computer. */
+  vpnIps?: string[];
+  /** OS and hardware summary of the paired computer. */
+  hardwareSummary?: string;
+  /** Last-known remote application version. */
+  appVersion?: string;
+  /** Last-known item count on the remote library. */
+  itemCount?: number | null;
+  /** ISO 8601 timestamp of the last successful connection. */
+  lastConnectedAt?: string | null;
+  /** Failure reason shown to the user (for example connection timeout or certificate mismatch). */
+  reason: string;
+  /** Machine-readable failure code (for example timeout, unreachable, cert_mismatch). */
+  reasonCode?: string;
+  /** Automatic background retry interval in seconds. Defaults to 10. */
+  retryIntervalSeconds?: number;
+}
+
+/**
+ * Dedicated reconnect diagnostics page shown when a paired remote computer is asleep or unreachable.
+ * Separate from crashPageHtml: displays recognizable machine details and recovery actions.
+ */
+export function reconnectPageHtml(info: ReconnectInfo): string {
+  const gatewayPath = `/${info.app}/`;
+  const retrySeconds = info.retryIntervalSeconds ?? Math.round(RECONNECT_RETRY_MS / 1000);
+  const lanList = (info.lanIps ?? []).filter(Boolean);
+  const vpnList = (info.vpnIps ?? []).filter(Boolean);
+  const itemText = typeof info.itemCount === "number" && Number.isFinite(info.itemCount) ? `${info.itemCount} items` : "Unknown";
+  const lastSeenText = info.lastConnectedAt ? info.lastConnectedAt : "Never connected";
+  const rows: Array<[string, string, boolean?]> = [
+    ["Gateway", `${info.gatewayUrl} (${gatewayPath})`, true],
+    ["LAN IP", lanList.length > 0 ? lanList.join(", ") : "None recorded", true],
+    ["VPN / Tailscale IP", vpnList.length > 0 ? vpnList.join(", ") : "None recorded", true],
+    ["Hardware & OS", info.hardwareSummary || "Unknown"],
+    ["Application version", info.appVersion || "Unknown"],
+    ["Last-known items", itemText],
+    ["Last connected", lastSeenText, true],
+  ];
+  const detailsHtml = rows
+    .map(([label, value, mono]) => `<dt>${escapeHtml(label)}</dt><dd${mono ? ' class="code"' : ""}>${escapeHtml(value)}</dd>`)
+    .join("");
+  const retryNote =
+    info.reasonCode === "cert_mismatch" || info.reasonCode === "cert_untrusted"
+      ? "Automatic retry is paused until the certificate issue is resolved."
+      : `Checking again automatically every ${escapeHtml(retrySeconds)} seconds.`;
+  const body = `
+<h1>Cannot reach ${escapeHtml(info.friendlyName)}</h1>
+<p>${escapeHtml(info.productName)} could not connect to <span class="code">${escapeHtml(gatewayPath)}</span> on ${escapeHtml(info.friendlyName)}.</p>
+<p><strong>Reason:</strong> ${escapeHtml(info.reason)}</p>
+<p class="muted">${retryNote}</p>
+<dl class="details">${detailsHtml}</dl>
+<div class="actions">
+  <button class="primary" id="retry" autofocus>Try again</button>
+  <button id="change-connection">Change connection…</button>
+  <button id="use-local">Use local library…</button>
+</div>`;
+  const script = `
+document.getElementById('retry').addEventListener('click', () => window.memexShell.retryRemote());
+document.getElementById('change-connection').addEventListener('click', () => window.memexShell.changeConnection());
+document.getElementById('use-local').addEventListener('click', () => window.memexShell.useLocalLibrary());`;
+  return page(`Cannot reach ${info.friendlyName}: ${info.productName}`, body, script);
 }
 
 /** One entry of notices.json (memex.notices/1, written by @tjalve/memex-licenses). */
