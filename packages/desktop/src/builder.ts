@@ -366,6 +366,9 @@ export function builderConfig(options: BuilderOptions): Record<string, unknown> 
   const macArches = resolveArches(options.arch, ["arm64", "x64"]);
   const linuxArches = resolveArches(options.arch, ["x64", "arm64"]);
   const linuxFormats = resolveLinuxFormats(options.linuxFormats);
+  // Use canonical x64/arm64 directly for single-arch Linux builds so electron-builder writes
+  // canonical names into latest-linux*.yml instead of x86_64/amd64/aarch64 aliases.
+  const linuxArchToken = linuxArches.length === 1 ? linuxArches[0]! : "${arch}";
 
   const extraResources: Array<{ from: string; to: string; filter?: string[] }> = [...(options.extraResources ?? [])];
   if (options.notices) extraResources.push({ from: options.notices, to: "notices", filter: ["**/*"] });
@@ -476,29 +479,29 @@ export function builderConfig(options: BuilderOptions): Record<string, unknown> 
         },
       },
       ...(options.maintainer ? { maintainer: options.maintainer } : {}),
-      artifactName: `${base}-\${version}-linux-\${arch}.\${ext}`,
+      artifactName: `${base}-\${version}-linux-${linuxArchToken}.\${ext}`,
       target: linuxFormats.map((target) => ({ target, arch: linuxArches })),
       ...shims("linux"),
     },
     appImage: {
-      artifactName: `${base}-\${version}-linux-\${arch}.AppImage`,
+      artifactName: `${base}-\${version}-linux-${linuxArchToken}.AppImage`,
     },
     deb: {
       packageName: paths.linuxExecutable,
-      artifactName: `${base}-\${version}-linux-\${arch}.deb`,
+      artifactName: `${base}-\${version}-linux-${linuxArchToken}.deb`,
       ...fpmScripts,
     },
     rpm: {
       packageName: paths.linuxExecutable,
       depends: [...LINUX_RPM_DEPENDS],
-      artifactName: `${base}-\${version}-linux-\${arch}.rpm`,
+      artifactName: `${base}-\${version}-linux-${linuxArchToken}.rpm`,
       ...fpmScripts,
     },
     pacman: {
       packageName: paths.linuxExecutable,
       compression: "zstd",
       depends: [...LINUX_PACMAN_DEPENDS],
-      artifactName: `${base}-\${version}-linux-\${arch}.pkg.tar.zst`,
+      artifactName: `${base}-\${version}-linux-${linuxArchToken}.pkg.tar.zst`,
       ...fpmScripts,
     },
   };

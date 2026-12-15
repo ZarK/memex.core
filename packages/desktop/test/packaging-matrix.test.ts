@@ -132,13 +132,15 @@ describe("zero-space installation paths", () => {
   });
 
   it("resolves zero-space packaged install directories across platforms", () => {
+    const winProgram = path.win32.join("C:", "Local", "Memex", "Programs", "Photos", "MemexPhotos.exe");
+    const winDir = path.win32.join("C:", "Local", "Memex", "Programs", "Photos");
     expect(
       packagedInstallDirectory({
         packaged: true,
         platform: "win32",
-        exePath: "D:\\AppData\\Local\\Memex\\Programs\\Photos\\MemexPhotos.exe",
+        exePath: winProgram,
       }),
-    ).toBe("D:\\AppData\\Local\\Memex\\Programs\\Photos");
+    ).toBe(winDir);
     expect(
       packagedInstallDirectory({
         packaged: true,
@@ -225,11 +227,11 @@ describe("six-architecture target matrix and four Linux formats", () => {
     expect(arm64.pacman).toMatchObject({
       packageName: "memex-photos",
       compression: "zstd",
-      artifactName: "Memex.Photos-${version}-linux-${arch}.pkg.tar.zst",
+      artifactName: "Memex.Photos-${version}-linux-arm64.pkg.tar.zst",
     });
     expect(arm64.rpm).toMatchObject({
       packageName: "memex-photos",
-      artifactName: "Memex.Photos-${version}-linux-${arch}.rpm",
+      artifactName: "Memex.Photos-${version}-linux-arm64.rpm",
     });
   });
 
