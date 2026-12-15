@@ -102,11 +102,11 @@ export async function sealRemoteToken(storage: AsyncSafeStorage, token: string):
     throw new Error("Paired remote token has an invalid format.");
   }
   if (!(await storage.isAsyncEncryptionAvailable())) {
-    throw new Error("OS credential encryption (safeStorage) is not available.");
+    throw new Error("OS credential encryption is not available.");
   }
   const sealed = await storage.encryptStringAsync(token);
   if (!Buffer.isBuffer(sealed) || sealed.length === 0 || sealed.includes(Buffer.from(token))) {
-    throw new Error("OS credential encryption (safeStorage) did not encrypt the token.");
+    throw new Error("OS credential encryption did not encrypt the token.");
   }
   return sealed.toString("base64");
 }
@@ -117,7 +117,7 @@ export async function unsealRemoteToken(storage: AsyncSafeStorage, encryptedToke
     throw new Error("Encrypted remote token is malformed.");
   }
   if (!(await storage.isAsyncEncryptionAvailable())) {
-    throw new Error("OS credential encryption (safeStorage) is not available.");
+    throw new Error("OS credential encryption is not available.");
   }
   const sealed = Buffer.from(encryptedToken, "base64");
   const { result } = await storage.decryptStringAsync(sealed);
@@ -174,7 +174,7 @@ export function parseRemoteConnection(value: unknown, expectedApp: string): Remo
   let certPinSha256: string | null = null;
   if (r.certPinSha256 !== undefined && r.certPinSha256 !== null && r.certPinSha256 !== "") {
     if (typeof r.certPinSha256 !== "string") {
-      throw new Error("remote-connection.json remote.certPinSha256 must be a string or null.");
+      throw new Error("The remote certificate pin must be a string or null.");
     }
     certPinSha256 = normalizeCertPin(r.certPinSha256);
   }

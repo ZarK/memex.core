@@ -50,7 +50,7 @@ export async function handlePickFolderRequest<TWindow, TWebContents>(
   request: FolderPickerRequest<TWebContents>,
 ): Promise<string | null> {
   if (context.localPort === null || context.window === null || context.windowDestroyed) {
-    throw new Error("Folder picker is only available when connected to this computer.");
+    throw new Error("Folder picker is only available in local mode.");
   }
   if (request.sender !== context.windowWebContents) {
     throw new Error("Folder picker request did not originate from the app window.");

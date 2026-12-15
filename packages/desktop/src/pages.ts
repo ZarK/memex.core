@@ -156,7 +156,7 @@ export function reconnectPageHtml(info: ReconnectInfo): string {
 document.getElementById('retry').addEventListener('click', () => window.memexShell.retryRemote());
 document.getElementById('change-connection').addEventListener('click', () => window.memexShell.changeConnection());
 document.getElementById('use-local').addEventListener('click', () => window.memexShell.useLocalLibrary());`;
-  return page(`Cannot reach ${info.friendlyName} — ${info.productName}`, body, script);
+  return page(`Cannot reach ${info.friendlyName}: ${info.productName}`, body, script);
 }
 
 /** One entry of notices.json (memex.notices/1, written by @tjalve/memex-licenses). */

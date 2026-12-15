@@ -461,13 +461,13 @@ describe("on-demand mDNS browser", () => {
     expect(sentPacket!.address).toBe(MDNS_MULTICAST_ADDRESS);
     expect(sentPacket!.msg.equals(buildMdnsPtrQuery())).toBe(true);
 
-    const response = buildSyntheticMdnsResponse("Studio Node", "studio.local", 8443, [198, 51, 100, 10], ["name=Studio Node", "apps=photos,home"]);
+    const response = buildSyntheticMdnsResponse("Studio Node", "peer.example", 8443, [198, 51, 100, 10], ["name=Studio Node", "apps=photos,home"]);
     expect(parseMdnsResponse(response)).toHaveLength(1);
     messageHandler!(response, {} as never);
     expect(browser.peers()).toEqual([
       {
         instanceName: "Studio Node",
-        host: "studio.local",
+        host: "peer.example",
         port: 8443,
         addresses: ["198.51.100.10"],
         txt: { name: "Studio Node", apps: "photos,home" },
@@ -545,7 +545,7 @@ describe("native folder chooser IPC and preload isolation", () => {
     ).rejects.toThrow(/app window/);
     await expect(
       handlePickFolderRequest({ ...context, localPort: null }, { sender: mainContents, senderFrameUrl: "http://127.0.0.1:53124/", isMainFrame: true }),
-    ).rejects.toThrow(/this computer/);
+    ).rejects.toThrow(/local mode/);
     expect(calls.length).toBe(callsBeforeRefusals);
   });
 
