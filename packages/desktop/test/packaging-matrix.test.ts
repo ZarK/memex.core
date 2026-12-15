@@ -136,9 +136,9 @@ describe("zero-space installation paths", () => {
       packagedInstallDirectory({
         packaged: true,
         platform: "win32",
-        exePath: "C:\\Users\\ada\\AppData\\Local\\Memex\\Programs\\Photos\\MemexPhotos.exe",
+        exePath: "D:\\AppData\\Local\\Memex\\Programs\\Photos\\MemexPhotos.exe",
       }),
-    ).toBe("C:\\Users\\ada\\AppData\\Local\\Memex\\Programs\\Photos");
+    ).toBe("D:\\AppData\\Local\\Memex\\Programs\\Photos");
     expect(
       packagedInstallDirectory({
         packaged: true,
@@ -550,7 +550,7 @@ describe("CI runner profiles and multi-distro workflow checks", () => {
     ]);
 
     // Negative: unsupported runner profile or macos-runner fails loudly.
-    expect(() => resolveRunnerProfile("unknown-pool")).toThrow(/Unsupported RUNNER_PROFILE/);
+    expect(() => resolveRunnerProfile("unknown-pool")).toThrow(/Unsupported runner profile/);
     expect(() => resolveRunnerProfile("github", { macosRunner: "custom" })).toThrow(/Unsupported macos-runner/);
   });
 

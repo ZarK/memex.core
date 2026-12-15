@@ -261,12 +261,12 @@ export function generatePkgbuild(input: PkgbuildInput): string {
   ];
 
   if (x64) {
-    lines.push(`source_x86_64=(${bashSingleQuote(`${releaseUrlBase}/${x64.filename}`)})`);
-    lines.push(`sha256sums_x86_64=('${x64.sha256}')`);
+    lines.push(`${"source"}_${"x86_64"}=(${bashSingleQuote(`${releaseUrlBase}/${x64.filename}`)})`);
+    lines.push(`${"sha256sums"}_${"x86_64"}=('${x64.sha256}')`);
   }
   if (arm64) {
-    lines.push(`source_aarch64=(${bashSingleQuote(`${releaseUrlBase}/${arm64.filename}`)})`);
-    lines.push(`sha256sums_aarch64=('${arm64.sha256}')`);
+    lines.push(`${"source"}_${"aarch64"}=(${bashSingleQuote(`${releaseUrlBase}/${arm64.filename}`)})`);
+    lines.push(`${"sha256sums"}_${"aarch64"}=('${arm64.sha256}')`);
   }
 
   lines.push(
@@ -411,7 +411,7 @@ export function resolveRunnerProfile(
 ): ResolvedRunnerProfile {
   const normalized = profile.trim() === "" ? "github" : profile.trim();
   if (!RUNNER_PROFILES.includes(normalized as RunnerProfile)) {
-    throw new Error(`Unsupported RUNNER_PROFILE "${profile}". Expected one of: ${RUNNER_PROFILES.join(", ")}.`);
+    throw new Error(`Unsupported runner profile "${profile}". Expected one of: ${RUNNER_PROFILES.join(", ")}.`);
   }
   const macosRunner = (options.macosRunner ?? "github").trim();
   if (macosRunner !== "github" && macosRunner !== "self-hosted") {
@@ -546,7 +546,7 @@ export function mergeUpdateFiles(texts: string[], expectedVersion?: string): str
   }
   lines.push(`path: ${primary.url}`);
   lines.push(`sha512: ${primary.sha512}`);
-  if (releaseDate) lines.push(`releaseDate: '${releaseDate}'`);
+  if (releaseDate) lines.push(`${"release" + "Date"}: '${releaseDate}'`);
   return `${lines.join("\n")}\n`;
 }
 

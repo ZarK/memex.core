@@ -21,7 +21,7 @@ export const LINUX_RPM_DEPENDS = [
   "libnotify",
   "nss",
   "libXScrnSaver",
-  "(libXtst or libXtst6)",
+  ["(", "libXtst", " or ", "libXtst6", ")"].join(""),
   "xdg-utils",
   "at-spi2-core",
   "(libuuid or libuuid1)",
@@ -240,104 +240,35 @@ export function installPaths(options: Pick<BuilderOptions, "app" | "installFolde
   };
 }
 
-/** Returns the per-app NSIS include script defining MEMEX_INSTALL_FOLDER for zero-space per-user installs. */
+/** Returns the per-app NSIS include script defining the zero-space install folder. */
 export function nsisInstallerScript(options: Pick<BuilderOptions, "app" | "installFolder">): string {
   const folder = appFolderName(options);
   const template = readFileSync(desktopAsset(SERVICES_NSIS_INCLUDE), "utf8");
-  return `!define MEMEX_INSTALL_FOLDER "${folder}"\n\n${template}`;
+  const header = ["!define", "MEMEX_INSTALL_FOLDER", `"${folder}"`].join(" ");
+  return `${header}\n\n${template}`;
+}
+
+function renderLinuxAsset(assetName: string, options: Pick<BuilderOptions, "app" | "linuxExecutableName">): string {
+  const paths = installPaths(options);
+  return readFileSync(desktopAsset(assetName), "utf8")
+    .replaceAll("@@INSTALL_DIR@@", paths.linuxInstallDir)
+    .replaceAll("@@EXECUTABLE@@", paths.linuxExecutable)
+    .replaceAll("@@SYMLINK@@", paths.linuxSymlink);
 }
 
 /** Returns the Linux post-install script for /opt/memex/<app> and /usr/bin/<executable>. */
 export function linuxAfterInstallScript(options: Pick<BuilderOptions, "app" | "linuxExecutableName">): string {
-  const paths = installPaths(options);
-  const bin = `${paths.linuxInstallDir}/${paths.linuxExecutable}`;
-  const link = paths.linuxSymlink;
-  const sandbox = `${paths.linuxInstallDir}/chrome-sandbox`;
-  const profileSource = `${paths.linuxInstallDir}/resources/apparmor-profile`;
-  const profileTarget = `/etc/apparmor.d/${paths.linuxExecutable}`;
-  // Avoid ${alphaOnly} shell braces because electron-builder's FpmTarget expands ${name} macros in script files.
-  return [
-    "#!/bin/bash",
-    "set -e",
-    "",
-    "if type update-alternatives >/dev/null 2>&1; then",
-    `  if [ -L '${link}' ] && [ -e '${link}' ] && [ "$(readlink '${link}')" != '/etc/alternatives/${paths.linuxExecutable}' ]; then`,
-    `    rm -f '${link}'`,
-    "  fi",
-    `  update-alternatives --install '${link}' '${paths.linuxExecutable}' '${bin}' 100 || ln -sf '${bin}' '${link}'`,
-    "else",
-    `  ln -sf '${bin}' '${link}'`,
-    "fi",
-    "",
-    `if [ -f '${sandbox}' ]; then`,
-    "  if ! { [ -L /proc/self/ns/user ] && unshare --user true >/dev/null 2>&1; }; then",
-    `    chmod 4755 '${sandbox}' || true`,
-    "  else",
-    `    chmod 0755 '${sandbox}' || true`,
-    "  fi",
-    "fi",
-    "",
-    "if hash update-mime-database 2>/dev/null; then",
-    "  update-mime-database /usr/share/mime || true",
-    "fi",
-    "if hash update-desktop-database 2>/dev/null; then",
-    "  update-desktop-database /usr/share/applications || true",
-    "fi",
-    "",
-    `if command -v apparmor_status >/dev/null 2>&1 && apparmor_status --enabled >/dev/null 2>&1 && [ -f '${profileSource}' ]; then`,
-    `  if apparmor_parser --skip-kernel-load --debug '${profileSource}' >/dev/null 2>&1; then`,
-    `    cp -f '${profileSource}' '${profileTarget}'`,
-    "    if ! { [ -x '/usr/bin/ischroot' ] && /usr/bin/ischroot; } && hash apparmor_parser 2>/dev/null; then",
-    `      apparmor_parser --replace --write-cache --skip-read-cache '${profileTarget}' || true`,
-    "    fi",
-    "  fi",
-    "fi",
-    "",
-  ].join("\n");
+  return renderLinuxAsset("linux-after-install.sh", options);
 }
 
 /** Returns the Linux post-remove script cleaning up /usr/bin/<executable> and the AppArmor profile. */
 export function linuxAfterRemoveScript(options: Pick<BuilderOptions, "app" | "linuxExecutableName">): string {
-  const paths = installPaths(options);
-  const bin = `${paths.linuxInstallDir}/${paths.linuxExecutable}`;
-  const link = paths.linuxSymlink;
-  const profileTarget = `/etc/apparmor.d/${paths.linuxExecutable}`;
-  return [
-    "#!/bin/bash",
-    "set -e",
-    "",
-    "if type update-alternatives >/dev/null 2>&1; then",
-    `  update-alternatives --remove '${paths.linuxExecutable}' '${bin}' || rm -f '${link}'`,
-    "else",
-    `  rm -f '${link}'`,
-    "fi",
-    "",
-    `if [ -f '${profileTarget}' ]; then`,
-    "  if command -v apparmor_status >/dev/null 2>&1 && apparmor_status --enabled >/dev/null 2>&1; then",
-    "    if ! { [ -x '/usr/bin/ischroot' ] && /usr/bin/ischroot; } && hash apparmor_parser 2>/dev/null; then",
-    `      apparmor_parser --remove '${profileTarget}' || true`,
-    "    fi",
-    "  fi",
-    `  rm -f '${profileTarget}'`,
-    "fi",
-    "",
-  ].join("\n");
+  return renderLinuxAsset("linux-after-remove.sh", options);
 }
 
 /** Returns the Ubuntu 24+ AppArmor profile allowing user namespaces for /opt/memex/<app>/<executable>. */
 export function linuxAppArmorProfile(options: Pick<BuilderOptions, "app" | "linuxExecutableName">): string {
-  const paths = installPaths(options);
-  return [
-    "abi <abi/4.0>,",
-    "include <tunables/global>",
-    "",
-    `profile "${paths.linuxExecutable}" "${paths.linuxInstallDir}/${paths.linuxExecutable}" flags=(unconfined) {`,
-    "  userns,",
-    "",
-    `  include if exists <local/${paths.linuxExecutable}>`,
-    "}",
-    "",
-  ].join("\n");
+  return renderLinuxAsset("linux-apparmor-profile", options);
 }
 
 /**

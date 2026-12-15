@@ -53,9 +53,8 @@ export function cliShimName(app: string, platform: string = process.platform): s
  */
 export function windowsCliLauncherSource(options: CliShimOptions): string {
   check(options);
-  const label = cliShimName(options.app, "linux");
   const entryParts = options.cliEntry.split("/").map((part) => `"${part}"`).join(", ");
-  return `// ${label}: starts the CLI of ${options.executableName} with the program's own Node.js.
+  return `// memex-${options.app}: starts the CLI of ${options.executableName} with the program's own Node.js.
 // Written by @tjalve/memex-desktop; do not edit.
 using System;
 using System.ComponentModel;
@@ -203,7 +202,7 @@ static class MemexCliShim {
       string entry = Path.Combine(resources, "app.asar");
       foreach (string part in Entry) entry = Path.Combine(entry, part);
       if (!File.Exists(program)) {
-        Console.Error.WriteLine("${label}: the program " + program + " is missing. Reinstall the app.");
+        Console.Error.WriteLine("memex-${options.app}: the program " + program + " is missing. Reinstall the app.");
         return 1;
       }
       string tail = Tail(Marshal.PtrToStringUni(GetCommandLineW()) ?? "");
@@ -232,7 +231,7 @@ static class MemexCliShim {
         for (int i = 0; i < inherit.Count; i++) Marshal.WriteIntPtr(list, i * IntPtr.Size, inherit[i]);
         if (!InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, ref size) ||
             !UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list, new IntPtr(IntPtr.Size * inherit.Count), IntPtr.Zero, IntPtr.Zero)) {
-          Console.Error.WriteLine("${label}: the handle list could not be set: " + new Win32Exception(Marshal.GetLastWin32Error()).Message);
+          Console.Error.WriteLine("memex-${options.app}: the handle list could not be set: " + new Win32Exception(Marshal.GetLastWin32Error()).Message);
           return 1;
         }
         flags |= EXTENDED_STARTUPINFO_PRESENT;
@@ -241,7 +240,7 @@ static class MemexCliShim {
       // Ctrl+C reaches the program too; the shim waits for it to finish instead of leaving first.
       SetConsoleCtrlHandler(IgnoreCtrl, true);
       if (!CreateProcessW(program, command, IntPtr.Zero, IntPtr.Zero, inherit.Count > 0, flags, IntPtr.Zero, null, ref si, out pi)) {
-        Console.Error.WriteLine("${label}: " + program + " did not start: " + new Win32Exception(Marshal.GetLastWin32Error()).Message);
+        Console.Error.WriteLine("memex-${options.app}: " + program + " did not start: " + new Win32Exception(Marshal.GetLastWin32Error()).Message);
         return 1;
       }
       IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
@@ -273,7 +272,7 @@ static class MemexCliShim {
       CloseHandle(pi.hProcess);
       return unchecked((int)code);
     } catch (Exception error) {
-      Console.Error.WriteLine("${label}: " + error.Message);
+      Console.Error.WriteLine("memex-${options.app}: " + error.Message);
       return 1;
     }
   }
