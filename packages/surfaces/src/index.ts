@@ -22,8 +22,21 @@ export type { FileRef, StoredFile, UploadInfo } from "./files.js";
 export { inputSchema, jsonSchema, openApi } from "./openapi.js";
 export { MAX_JSON_BYTES, ORIGIN_HEADER, forwardedOrigin, handleApiV1, inputFromQuery } from "./api-v1.js";
 export type { ApiOptions, ApiRequest, ApiResponse } from "./api-v1.js";
-export { AuthCodes, checkRequest, cookieName, newToken, readTokenFile, routeKind, tokenCookie, writeTokenFile } from "./guard.js";
+export { AuthCodes, checkForwardedPrefix, checkHost, checkRequest, cookieName, newToken, readTokenFile, routeKind, tokenCookie, writeTokenFile } from "./guard.js";
 export type { GuardOptions, GuardRequest, RouteKind } from "./guard.js";
+export {
+  FORWARDED_PREFIX_HEADER,
+  basePathFromLocation,
+  forwardedPrefix,
+  isLoopbackAddress,
+  isValidAppIdSegment,
+  isValidAppPrefix,
+  normalizeBasePath,
+  resolveSurfaceUrl,
+  stripForwardedPrefix,
+  surfaceUrls,
+} from "./subpath.js";
+export type { SurfaceUrls } from "./subpath.js";
 export { startServer } from "./server.js";
 export type { ServerOptions, SurfaceServer, UiHandler } from "./server.js";
 export {

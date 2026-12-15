@@ -28,14 +28,14 @@
     },
     {
       "name": "linux",
-      "input": { "app": "workspace", "platform": "linux", "home": "/home/ada", "env": {} },
+      "input": { "app": "home", "platform": "linux", "home": "/home/ada", "env": {} },
       "expected": {
-        "data": "/home/ada/Memex/Workspace",
-        "userData": "/home/ada/.local/state/memex/workspace/state/Electron",
-        "sessionData": "/home/ada/.local/state/memex/workspace/state/Electron",
-        "logs": "/home/ada/.local/state/memex/workspace/logs",
-        "crashDumps": "/home/ada/.local/state/memex/workspace/logs/Crashes",
-        "diskCache": "/home/ada/.cache/memex/workspace/Chromium"
+        "data": "/home/ada/Memex/Home",
+        "userData": "/home/ada/.local/state/memex/home/state/Electron",
+        "sessionData": "/home/ada/.local/state/memex/home/state/Electron",
+        "logs": "/home/ada/.local/state/memex/home/logs",
+        "crashDumps": "/home/ada/.local/state/memex/home/logs/Crashes",
+        "diskCache": "/home/ada/.cache/memex/home/Chromium"
       }
     }
   ]

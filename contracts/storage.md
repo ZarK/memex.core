@@ -38,7 +38,7 @@ The reference implementation is `@tjalve/memex-storage` (`packages/storage`). Th
 | `study` | `Study` | `MEMEX_STUDY_HOME` |
 | `finance` | `Finance` | `MEMEX_FINANCE_HOME` |
 | `health` | `Health` | `MEMEX_HEALTH_HOME` |
-| `workspace` | `Workspace` | `MEMEX_WORKSPACE_HOME` |
+| `home` | `Home` | `MEMEX_HOME_APP_HOME` |
 | `studio` | `Studio` | `MEMEX_STUDIO_HOME` |
 | `contacts` | `Contacts` | `MEMEX_CONTACTS_HOME` |
 | `conversations` | `Conversations` | `MEMEX_CONVERSATIONS_HOME` |
@@ -56,7 +56,7 @@ An unknown app id is an error. Adding an app id is a minor version of this contr
 For the `data` folder of an app, the first one that is set wins:
 
 1. A flag that the app accepts, for example `--data <dir>`.
-2. `MEMEX_<APP>_HOME`.
+2. `MEMEX_<APP>_HOME` (`MEMEX_HOME_APP_HOME` for `home`).
 3. `MEMEX_HOME`, joined with `<App>`.
 4. The folder the user chose: `apps.<app>.data` in `locations.json` ([Chosen locations](#chosen-locations)).
 5. The OS default, `~/Memex/<App>`.
@@ -87,11 +87,11 @@ Nothing has shipped, so these names are removed, not deprecated. An app never re
 | `HEALTH_HOME` | `MEMEX_HEALTH_HOME` |
 | `HEALTH_DATA` | `MEMEX_HEALTH_HOME` |
 | `HEALTH_PREFERENCES` | `MEMEX_HEALTH_HOME` |
-| `AIW_DB` | `MEMEX_WORKSPACE_HOME` |
-| `AIW_PROVIDERS` | `MEMEX_WORKSPACE_HOME` |
-| `AIW_TOOLS` | `MEMEX_WORKSPACE_HOME` |
-| `AIW_ARTIFACT_ROOT` | `MEMEX_WORKSPACE_HOME` |
-| `AIW_HIMALAYA_CONFIG` | `MEMEX_WORKSPACE_HOME` |
+| `AIW_DB` | `MEMEX_HOME_APP_HOME` |
+| `AIW_PROVIDERS` | `MEMEX_HOME_APP_HOME` |
+| `AIW_TOOLS` | `MEMEX_HOME_APP_HOME` |
+| `AIW_ARTIFACT_ROOT` | `MEMEX_HOME_APP_HOME` |
+| `AIW_HIMALAYA_CONFIG` | `MEMEX_HOME_APP_HOME` |
 | `DASHBOARD_DB_PATH` | `MEMEX_STUDIO_HOME` |
 | `DASHBOARD_WORKFLOW_DIR` | `MEMEX_STUDIO_HOME` |
 | `MEMEX_PHOTOS_LIBRARY` | `MEMEX_PHOTOS_HOME` |
@@ -100,6 +100,7 @@ Nothing has shipped, so these names are removed, not deprecated. An app never re
 | `MEMEX_THUMBNAIL_CACHE_ROOT` | none: thumbnails go to the `cache` folder of `photos` |
 | `MEMEX_STUDY_LIBRARY` | `MEMEX_STUDY_HOME` |
 | `MEMEX_INSTANCE_DIR` | `MEMEX_HOME` |
+| `MEMEX_WORKSPACE_HOME` | `MEMEX_HOME_APP_HOME` |
 
 `retiredVariables(env)` in the reference implementation returns the retired variables that are set, with their replacements.
 
@@ -198,6 +199,10 @@ One instance of an app runs per data folder. `acquireAppLock({ app, data, state 
 - On macOS, also `.metadata_never_index`, so that Spotlight does not index the folder. Time Machine already leaves out `~/Library/Caches`, the default cache root on macOS. A cache folder in another place needs `tmutil addexclusion`, which the library does not run.
 
 Apps mark their `cache` folder at start-up.
+
+## Packs folder
+
+`markPacksFolder(dir)` makes the `packs` folder and, on macOS (`darwin`), sets the `com.apple.metadata:com_apple_backup_excludeItem` extended attribute to the binary property list encoding `"com.apple.backupd"`. Time Machine then skips the re-downloadable model and map archives in `packs`. On Windows and Linux, `markPacksFolder(dir)` ensures the folder exists and sets no attribute.
 
 ## Electron apps
 

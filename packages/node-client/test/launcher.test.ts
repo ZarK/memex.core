@@ -72,15 +72,26 @@ describe("versions", () => {
 });
 
 describe("services folder", () => {
-  it("is in the per-user programs folder of each OS, and MEMEX_SERVICES_DIR overrides it", () => {
+  it("is in the per-user services folder of each OS, and MEMEX_SERVICES_DIR overrides it", () => {
     expect(servicesFolder({ platform: "win32", env: { LOCALAPPDATA: "C:\\Users\\alex\\AppData\\Local" }, home: "C:\\Users\\alex" })).toBe(
-      "C:\\Users\\alex\\AppData\\Local\\Programs\\Memex\\Services",
+      "C:\\Users\\alex\\AppData\\Local\\Memex\\Services",
+    );
+    expect(servicesFolder({ platform: "win32", env: {}, home: "C:\\Users\\alex" })).toBe(
+      "C:\\Users\\alex\\AppData\\Local\\Memex\\Services",
+    );
+    expect(servicesFolder({ platform: "win32", env: { LOCALAPPDATA: "relative" }, home: "C:\\Users\\alex" })).toBe(
+      "C:\\Users\\alex\\AppData\\Local\\Memex\\Services",
+    );
+    expect(servicesFolder({ platform: "win32", env: { MEMEX_SERVICES_DIR: "D:\\MemexServices" }, home: "C:\\Users\\alex" })).toBe(
+      "D:\\MemexServices",
     );
     expect(servicesFolder({ platform: "darwin", env: {}, home: "/Users/alex" })).toBe("/Users/alex/Library/Application Support/Memex/Services");
     expect(servicesFolder({ platform: "linux", env: {}, home: "/home/alex" })).toBe("/home/alex/.local/share/memex/services");
+    expect(servicesFolder({ platform: "linux", env: { XDG_DATA_HOME: "/var/data" }, home: "/home/alex" })).toBe("/var/data/memex/services");
     expect(servicesFolder({ platform: "linux", env: { XDG_DATA_HOME: "relative" }, home: "/home/alex" })).toBe("/home/alex/.local/share/memex/services");
     expect(servicesFolder({ platform: "linux", env: { MEMEX_SERVICES_DIR: "/opt/memex" }, home: "/home/alex" })).toBe("/opt/memex");
     expect(() => servicesFolder({ platform: "linux", env: { MEMEX_SERVICES_DIR: "opt" }, home: "/home/alex" })).toThrow(/absolute/);
+    expect(() => servicesFolder({ platform: "win32", env: { MEMEX_SERVICES_DIR: "Services" }, home: "C:\\Users\\alex" })).toThrow(/absolute/);
   });
 
   it("reads the version folders that have a valid service.json, and says why it leaves the others out", async () => {

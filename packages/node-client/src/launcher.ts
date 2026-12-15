@@ -66,7 +66,7 @@ export interface Launch {
 
 /**
  * The services folder: installed copies of the shared services, one folder per version.
- * Windows %LOCALAPPDATA%\Programs\Memex\Services, macOS ~/Library/Application Support/Memex/Services,
+ * Windows %LOCALAPPDATA%\Memex\Services, macOS ~/Library/Application Support/Memex/Services,
  * Linux $XDG_DATA_HOME/memex/services. MEMEX_SERVICES_DIR overrides it.
  */
 export function servicesFolder(input: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; home?: string } = {}): string {
@@ -80,7 +80,7 @@ export function servicesFolder(input: { platform?: NodeJS.Platform; env?: NodeJS
     if (!dir) throw new SurfaceError("invalid_input", `MEMEX_SERVICES_DIR must be an absolute path: ${env.MEMEX_SERVICES_DIR}`);
     return dir;
   }
-  if (platform === "win32") return p.join(absolute(env.LOCALAPPDATA) ?? p.join(home, "AppData", "Local"), "Programs", "Memex", "Services");
+  if (platform === "win32") return p.join(absolute(env.LOCALAPPDATA) ?? p.join(home, "AppData", "Local"), "Memex", "Services");
   if (platform === "darwin") return p.join(home, "Library", "Application Support", "Memex", "Services");
   return p.join(absolute(env.XDG_DATA_HOME) ?? p.join(home, ".local", "share"), "memex", "services");
 }

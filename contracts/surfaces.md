@@ -45,7 +45,17 @@ One id has three forms:
 
 - The app listens on `127.0.0.1` on port 0, so the OS gives it a free port. It never listens on `0.0.0.0`, on `::`, or on a fixed port.
 - The app writes the port to its app record (see below). Other programs find it there.
-- Access from other machines is not part of version 1.
+- Direct network listeners are not part of version 1. When the local `Memex.Node` gateway exposes multiple local apps on one shared port under `/<app>/`, it forwards requests over loopback with `X-Forwarded-Prefix: /<app>`.
+
+### Subpath gateway routing
+
+An app serves `/health`, `/auth`, `/api/v1`, and its UI routes identically at `/` locally and under `/<app>/` behind the local `Memex.Node` gateway:
+
+- The gateway forwards `X-Forwarded-Prefix: /<app>` over loopback (`127.0.0.1` or `::1`), where `<app>` matches `[a-z][a-z0-9]*` and equals the running app id.
+- Any other `X-Forwarded-Prefix` value (empty, trailing slash, wrong app id, extra path segments, or repeated headers) is rejected with `400 invalid_input`. A non-loopback peer sending `X-Forwarded-Prefix` is rejected with `403 forbidden`.
+- When a valid `X-Forwarded-Prefix: /<app>` is present and the request path is `/<app>` or starts with `/<app>/`, the app strips `/<app>` before matching routes.
+- When prefixed, `GET /auth?code=<code>` sets `memex_<app>_token` with `Path=/<app>/` and redirects to `/<app>/`. When unprefixed, it sets `Path=/` and redirects to `/`.
+- Client and server code resolves relative API, asset, event-stream, and web-manifest URLs against `/` or `/<app>/`.
 
 ### Routes
 
@@ -59,7 +69,7 @@ One id has three forms:
 | `POST /api/v1/uploads` | Bearer token | Stores a file for a later call (see [Files](#files)). |
 | `GET /api/v1/files/<id>` | Bearer token | Returns a file that a capability made. |
 | `POST /api/v1/auth/code` | Bearer token | Returns a code for one use of `/auth` (see [Token](#token)). |
-| `GET /auth?code=<code>` | the code | Sets the cookie and redirects to `/`. |
+| `GET /auth?code=<code>` | the code | Sets the cookie and redirects to `/` (or `/<app>/` behind the gateway). |
 | The UI routes of the app | cookie | The pages of the app and the routes that only its own pages use. |
 
 A JSON body is at most 25 MB. Larger content goes through uploads.
@@ -69,9 +79,10 @@ A JSON body is at most 25 MB. Larger content goes through uploads.
 The server checks every request in this order. The first check that fails gives the response.
 
 1. **Host.** The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`. Otherwise: 421 `invalid_host`. This check also applies to `/health`. It stops DNS rebinding.
-2. **Token.** `/api/v1` needs the token of this launch as `Authorization: Bearer <token>`. The UI routes need the cookie of the app (see below). Otherwise: 401 `unauthorized`.
-3. **Origin.** A request with an `Origin` header must come from `http://<Host>`. A `POST`, `PUT`, `PATCH`, or `DELETE` on a UI route must have this `Origin` header. Otherwise: 403 `invalid_origin`.
-4. **Content type.** A request body must be `application/json`. Only `POST /api/v1/uploads` takes other types. Otherwise: 415 `unsupported_media_type`.
+2. **Forwarded prefix.** If `X-Forwarded-Prefix` is present, it must arrive over loopback and equal `/<app>` (matching `[a-z][a-z0-9]*` for the running app id). Otherwise: 403 `forbidden` (non-loopback) or 400 `invalid_input` (malformed or mismatched prefix).
+3. **Token.** `/api/v1` needs the token of this launch as `Authorization: Bearer <token>`. The UI routes need the cookie of the app (see below). Otherwise: 401 `unauthorized`.
+4. **Origin.** A request with an `Origin` header must come from `http://<Host>`. A `POST`, `PUT`, `PATCH`, or `DELETE` on a UI route must have this `Origin` header. Otherwise: 403 `invalid_origin`.
+5. **Content type.** A request body must be `application/json`. Only `POST /api/v1/uploads` takes other types. Otherwise: 415 `unsupported_media_type`.
 
 The server sends no CORS headers. A page from another origin cannot read a response.
 
@@ -80,7 +91,7 @@ The server sends no CORS headers. A page from another origin cannot read a respo
 - The app makes a new token at each launch: 32 random bytes, base64url without padding.
 - The app writes the token to the file `token` in its `state` folder ([storage.md](storage.md)). On macOS and Linux, the file mode is `0600`. The app record names the file.
 - Calls from other apps, agents, and scripts use `Authorization: Bearer <token>`. They read the token from the file that the app record names.
-- The UI of the app uses a cookie. Cookies are not isolated by port, so each app has its own cookie name: `memex_<app>_token`, for example `memex_photos_token`. The cookie is `HttpOnly`, `SameSite=Strict`, and `Path=/`. An app accepts only its own cookie, and only on its own UI routes. `/api/v1` never accepts a cookie, so a page of another app on `127.0.0.1` cannot use it.
+- The UI of the app uses a cookie. Cookies are not isolated by port, so each app has its own cookie name: `memex_<app>_token`, for example `memex_photos_token`. The cookie is `HttpOnly`, `SameSite=Strict`, and `Path=/` when unprefixed or `Path=/<app>/` when forwarded with `X-Forwarded-Prefix: /<app>`. An app accepts only its own cookie, and only on its own UI routes. `/api/v1` never accepts a cookie, so a page of another app on `127.0.0.1` cannot use it.
 - The desktop shell sets the cookie before it loads the UI. An app that shows its UI in the user's browser opens `/auth?code=<code>`. `memex-<app> open` gets the code from `POST /api/v1/auth/code`. The code is for one use and is valid for 60 seconds. The token itself is never in a URL.
 
 ## Files
@@ -153,7 +164,7 @@ Each installed copy of a service has its own folder in the `services` folder:
 
 | Windows | macOS | Linux |
 |---|---|---|
-| `%LOCALAPPDATA%\Programs\Memex\Services` | `~/Library/Application Support/Memex/Services` | `$XDG_DATA_HOME/memex/services` |
+| `%LOCALAPPDATA%\Memex\Services` | `~/Library/Application Support/Memex/Services` | `$XDG_DATA_HOME/memex/services` |
 
 `MEMEX_SERVICES_DIR` overrides it, and must be absolute. The layout is `<services>/<app>/<version>/`, for example `<services>/node/1.0.0/`. The installers put the copies there. Each version folder holds `service.json`:
 

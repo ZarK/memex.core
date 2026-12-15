@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 import {
   APP_IDS,
   MemexPathsError,
+  appHomeVariable,
   dataSource,
+  isAppId,
   packsSource,
   describeLocation,
   electronPaths,
@@ -174,5 +176,12 @@ describe("memexPaths", () => {
         }
       }
     }
+  });
+  it("recognizes home with MEMEX_HOME_APP_HOME and rejects workspace", () => {
+    expect(isAppId("home")).toBe(true);
+    expect(isAppId("workspace")).toBe(false);
+    expect(appHomeVariable("home")).toBe("MEMEX_HOME_APP_HOME");
+    expect(appHomeVariable("photos")).toBe("MEMEX_PHOTOS_HOME");
+    expect(() => memexPaths({ app: "workspace", platform: "win32", home: "C:\\Users\\a", env: {} })).toThrow(MemexPathsError);
   });
 });

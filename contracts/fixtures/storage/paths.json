@@ -137,15 +137,43 @@
     },
     {
       "name": "linux defaults",
-      "input": { "app": "workspace", "platform": "linux", "home": "/home/ada", "env": {} },
+      "input": { "app": "home", "platform": "linux", "home": "/home/ada", "env": {} },
       "expected": {
-        "data": "/home/ada/Memex/Workspace",
-        "cache": "/home/ada/.cache/memex/workspace",
-        "logs": "/home/ada/.local/state/memex/workspace/logs",
-        "state": "/home/ada/.local/state/memex/workspace/state",
+        "data": "/home/ada/Memex/Home",
+        "cache": "/home/ada/.cache/memex/home",
+        "logs": "/home/ada/.local/state/memex/home/logs",
+        "state": "/home/ada/.local/state/memex/home/state",
         "packs": "/home/ada/.local/share/memex/packs",
         "apps": "/home/ada/.local/share/memex/apps",
         "archive": "/home/ada/Memex/Archive"
+      }
+    },
+    {
+      "name": "home app variable override ignores retired MEMEX_WORKSPACE_HOME",
+      "input": { "app": "home", "platform": "win32", "home": "C:\\Users\\ada", "env": { "LOCALAPPDATA": "C:\\Users\\ada\\AppData\\Local", "MEMEX_HOME_APP_HOME": "D:\\HomeData", "MEMEX_WORKSPACE_HOME": "D:\\LegacyWorkspace" } },
+      "source": "variable",
+      "expected": {
+        "data": "D:\\HomeData",
+        "cache": "C:\\Users\\ada\\AppData\\Local\\Memex\\Home\\Cache",
+        "logs": "C:\\Users\\ada\\AppData\\Local\\Memex\\Home\\Logs",
+        "state": "C:\\Users\\ada\\AppData\\Local\\Memex\\Home\\State",
+        "packs": "C:\\Users\\ada\\AppData\\Local\\Memex\\Packs",
+        "apps": "C:\\Users\\ada\\AppData\\Local\\Memex\\Apps",
+        "archive": "C:\\Users\\ada\\Memex\\Archive"
+      }
+    },
+    {
+      "name": "home app ignores retired MEMEX_WORKSPACE_HOME with zero legacy fallback",
+      "input": { "app": "home", "platform": "darwin", "home": "/Users/ada", "env": { "MEMEX_WORKSPACE_HOME": "/Users/ada/LegacyWorkspace" } },
+      "source": "default",
+      "expected": {
+        "data": "/Users/ada/Memex/Home",
+        "cache": "/Users/ada/Library/Caches/Memex/Home",
+        "logs": "/Users/ada/Library/Logs/Memex/Home",
+        "state": "/Users/ada/Library/Application Support/Memex/Home",
+        "packs": "/Users/ada/Library/Application Support/Memex/Packs",
+        "apps": "/Users/ada/Library/Application Support/Memex/Apps",
+        "archive": "/Users/ada/Memex/Archive"
       }
     },
     {
@@ -204,6 +232,16 @@
       "name": "unknown app id",
       "input": { "app": "dashboard", "platform": "linux", "home": "/home/ada", "env": {} },
       "error": "unknown-app"
+    },
+    {
+      "name": "retired workspace app id is rejected",
+      "input": { "app": "workspace", "platform": "linux", "home": "/home/ada", "env": {} },
+      "error": "unknown-app"
+    },
+    {
+      "name": "relative MEMEX_HOME_APP_HOME",
+      "input": { "app": "home", "platform": "linux", "home": "/home/ada", "env": { "MEMEX_HOME_APP_HOME": "home-data" } },
+      "error": "relative-path"
     },
     {
       "name": "relative MEMEX_HOME",
