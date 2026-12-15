@@ -1,6 +1,8 @@
+import { execFile as execFileCallback } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   AppLockedError,
@@ -8,17 +10,22 @@ import {
   DataFolderError,
   MEMEX_README_VERSION,
   MemexPathsError,
+  TIME_MACHINE_EXCLUDE_ATTR,
+  TIME_MACHINE_EXCLUDE_VALUE_HEX,
   acquireAppLock,
   describeLocation,
   folderSize,
   formatBytes,
   locationWarnings,
   markCacheFolder,
+  markPacksFolder,
   openDataFolder,
   readLocations,
   setAppLocations,
   writeMemexReadme,
 } from "../src/index.js";
+
+const execFile = promisify(execFileCallback);
 
 let dir: string;
 beforeEach(async () => {
@@ -220,6 +227,67 @@ describe("markCacheFolder", () => {
   });
 });
 
+describe("markPacksFolder", () => {
+  it("ensures the directory exists without setting xattrs on Windows and Linux", async () => {
+    const calls: Array<[string, string, string]> = [];
+    const setXattr = async (target: string, attr: string, hex: string) => {
+      calls.push([target, attr, hex]);
+    };
+    const packs = path.join(dir, "nested", "Packs");
+    expect(await markPacksFolder(packs, { platform: "win32", setXattr })).toEqual({ excluded: false });
+    expect((await fs.stat(packs)).isDirectory()).toBe(true);
+    expect(await markPacksFolder(packs, { platform: "linux", setXattr })).toEqual({ excluded: false });
+    expect(calls).toEqual([]);
+  });
+
+  it("sets the macOS Time Machine backup-exclusion binary plist xattr on darwin", async () => {
+    const calls: Array<[string, string, string]> = [];
+    const packs = path.join(dir, "Packs");
+    const result = await markPacksFolder(packs, {
+      platform: "darwin",
+      setXattr: async (target, attr, hex) => {
+        calls.push([target, attr, hex]);
+      },
+    });
+    expect(result).toEqual({ excluded: true });
+    expect((await fs.stat(packs)).isDirectory()).toBe(true);
+    expect(calls).toEqual([[path.resolve(packs), TIME_MACHINE_EXCLUDE_ATTR, TIME_MACHINE_EXCLUDE_VALUE_HEX]]);
+
+    const bytes = Buffer.from(TIME_MACHINE_EXCLUDE_VALUE_HEX, "hex");
+    expect(bytes.subarray(0, 8).toString("ascii")).toBe("bplist00");
+    expect(bytes.subarray(11, 28).toString("ascii")).toBe("com.apple.backupd");
+    expect(bytes.length).toBe(61);
+  });
+
+  it("propagates errors when setting the macOS xattr fails instead of coercing to success", async () => {
+    const packs = path.join(dir, "Packs");
+    await expect(
+      markPacksFolder(packs, {
+        platform: "darwin",
+        setXattr: async () => {
+          throw new Error("xattr ENOTSUP");
+        },
+      }),
+    ).rejects.toThrow(/xattr ENOTSUP/);
+  });
+
+  it("rejects empty paths and regular files in place of the directory", async () => {
+    await expect(markPacksFolder("", { platform: "linux" })).rejects.toThrow(/must not be empty/);
+    const existingFile = path.join(dir, "packs-file");
+    await fs.writeFile(existingFile, "not a folder");
+    await expect(markPacksFolder(existingFile, { platform: "linux" })).rejects.toThrow();
+  });
+
+  if (process.platform === "darwin") {
+    it("applies the real Time Machine extended attribute on macOS", async () => {
+      const packs = path.join(dir, "RealPacks");
+      expect(await markPacksFolder(packs)).toEqual({ excluded: true });
+      const { stdout } = await execFile("/usr/bin/xattr", ["-px", TIME_MACHINE_EXCLUDE_ATTR, packs]);
+      expect(stdout.replace(/\s+/g, "").toLowerCase()).toBe(TIME_MACHINE_EXCLUDE_VALUE_HEX);
+    });
+  }
+});
+
 describe("writeMemexReadme", () => {
   it("writes README.txt once, and again for a newer version", async () => {
     const root = path.join(dir, "Memex");
@@ -262,6 +330,8 @@ describe("openDataFolder", () => {
     }
     const error = await openDataFolder({ app: "photos", data, source: "variable", state: state() }).catch((e: unknown) => e);
     expect((error as Error).message).toContain("MEMEX_PHOTOS_HOME");
+    const homeError = await openDataFolder({ app: "home", data, source: "variable", state: state() }).catch((e: unknown) => e);
+    expect((homeError as Error).message).toContain("MEMEX_HOME_APP_HOME");
     await expect(fs.stat(data)).rejects.toMatchObject({ code: "ENOENT" });
   });
   it("opens an existing chosen folder", async () => {

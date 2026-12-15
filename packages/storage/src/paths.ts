@@ -6,7 +6,7 @@ export const APP_FOLDERS = {
   study: "Study",
   finance: "Finance",
   health: "Health",
-  workspace: "Workspace",
+  home: "Home",
   studio: "Studio",
   contacts: "Contacts",
   conversations: "Conversations",
@@ -80,9 +80,9 @@ export function isAppId(value: string): value is AppId {
   return Object.prototype.hasOwnProperty.call(APP_FOLDERS, value);
 }
 
-/** The variable that sets an app's data folder, for example MEMEX_PHOTOS_HOME. */
+/** The variable that sets an app's data folder, for example MEMEX_PHOTOS_HOME (MEMEX_HOME_APP_HOME for home). */
 export function appHomeVariable(app: AppId): string {
-  return `MEMEX_${app.toUpperCase()}_HOME`;
+  return app === "home" ? "MEMEX_HOME_APP_HOME" : `MEMEX_${app.toUpperCase()}_HOME`;
 }
 
 /** @internal */
@@ -308,11 +308,11 @@ export const RETIRED_VARIABLES: ReadonlyArray<{ name: string; replacement: strin
   { name: "HEALTH_HOME", replacement: "MEMEX_HEALTH_HOME" },
   { name: "HEALTH_DATA", replacement: "MEMEX_HEALTH_HOME" },
   { name: "HEALTH_PREFERENCES", replacement: "MEMEX_HEALTH_HOME" },
-  { name: "AIW_DB", replacement: "MEMEX_WORKSPACE_HOME" },
-  { name: "AIW_PROVIDERS", replacement: "MEMEX_WORKSPACE_HOME" },
-  { name: "AIW_TOOLS", replacement: "MEMEX_WORKSPACE_HOME" },
-  { name: "AIW_ARTIFACT_ROOT", replacement: "MEMEX_WORKSPACE_HOME" },
-  { name: "AIW_HIMALAYA_CONFIG", replacement: "MEMEX_WORKSPACE_HOME" },
+  { name: "AIW_DB", replacement: "MEMEX_HOME_APP_HOME" },
+  { name: "AIW_PROVIDERS", replacement: "MEMEX_HOME_APP_HOME" },
+  { name: "AIW_TOOLS", replacement: "MEMEX_HOME_APP_HOME" },
+  { name: "AIW_ARTIFACT_ROOT", replacement: "MEMEX_HOME_APP_HOME" },
+  { name: "AIW_HIMALAYA_CONFIG", replacement: "MEMEX_HOME_APP_HOME" },
   { name: "DASHBOARD_DB_PATH", replacement: "MEMEX_STUDIO_HOME" },
   { name: "DASHBOARD_WORKFLOW_DIR", replacement: "MEMEX_STUDIO_HOME" },
   { name: "MEMEX_PHOTOS_LIBRARY", replacement: "MEMEX_PHOTOS_HOME" },
@@ -321,6 +321,7 @@ export const RETIRED_VARIABLES: ReadonlyArray<{ name: string; replacement: strin
   { name: "MEMEX_THUMBNAIL_CACHE_ROOT", replacement: null },
   { name: "MEMEX_STUDY_LIBRARY", replacement: "MEMEX_STUDY_HOME" },
   { name: "MEMEX_INSTANCE_DIR", replacement: "MEMEX_HOME" },
+  { name: "MEMEX_WORKSPACE_HOME", replacement: "MEMEX_HOME_APP_HOME" },
 ];
 
 /** The retired variables that are set and not empty, in contract order. Apps warn once per entry. */

@@ -45,6 +45,7 @@ await lock.release();
 | `openDataFolder({ app, data, source, state })` | Opens the data folder; makes it only on the first run with the default folder. |
 | `acquireAppLock({ app, data, state })` | One running instance per app and data folder. |
 | `markCacheFolder(dir)` | `CACHEDIR.TAG`, and `.metadata_never_index` on macOS. |
+| `markPacksFolder(dir)` | Creates `dir`, and sets the macOS Time Machine backup-exclusion extended attribute on `darwin`. |
 | `electronPaths(paths)` | The `userData`, `sessionData`, `logs`, `crashDumps`, and disk cache folders for an Electron app. |
 | `writeMemexReadme(root)` | `~/Memex/README.txt`: back up this folder with your own tool. |
 | `retiredVariables(env)`, `syncWarnings(paths, options)` | The 0.1 checks: retired variables, and sync clients by path only. |

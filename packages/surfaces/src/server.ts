@@ -3,8 +3,9 @@ import type { AddressInfo } from "node:net";
 import { ORIGIN_HEADER, forwardedOrigin, handleApiV1 } from "./api-v1.js";
 import { SurfaceError, errorBody } from "./errors.js";
 import { FileStore } from "./files.js";
-import { AuthCodes, checkRequest, newToken, routeKind, tokenCookie } from "./guard.js";
+import { AuthCodes, checkForwardedPrefix, checkHost, checkRequest, newToken, routeKind, tokenCookie } from "./guard.js";
 import type { Registry } from "./registry.js";
+import { forwardedPrefix, normalizeBasePath, stripForwardedPrefix } from "./subpath.js";
 
 /** A UI route handler. It runs after the request checks: the cookie is valid, and a mutation came from the app's origin. */
 export type UiHandler = (request: IncomingMessage, response: ServerResponse) => void | Promise<void>;
@@ -70,15 +71,32 @@ export async function startServer(options: ServerOptions): Promise<SurfaceServer
 
   const server = createServer(async (request, response) => {
     try {
-      const url = new URL(request.url ?? "/", "http://127.0.0.1");
       const method = (request.method ?? "GET").toUpperCase();
-      const kind = routeKind(url.pathname);
-      const guarded = { method, headers: request.headers };
-      // A headless tool has no UI routes; only the Host check comes before its 404.
+      const guarded = { method, headers: request.headers, remoteAddress: request.socket.remoteAddress };
+      const hostFailure = checkHost(guarded.headers, port);
+      if (hostFailure) return sendError(response, hostFailure);
+      const prefixFailure = checkForwardedPrefix(guarded, registry.app);
+      if (prefixFailure) return sendError(response, prefixFailure);
+
+      const rawUrl = request.url ?? "/";
+      if (!rawUrl.startsWith("/")) {
+        return sendError(response, new SurfaceError("invalid_input", "Request target must be an origin-form path."));
+      }
+      let url: URL;
+      try {
+        url = new URL(`http://127.0.0.1${rawUrl}`);
+      } catch {
+        return sendError(response, new SurfaceError("invalid_input", "Request target is not a valid URL."));
+      }
+
+      const prefix = forwardedPrefix(guarded.headers, registry.app);
+      const pathname = stripForwardedPrefix(url.pathname, prefix);
+      const kind = routeKind(pathname);
+      // A headless tool has no UI routes; only the Host and prefix checks come before its 404.
       const failure =
         kind === "ui" && !options.ui
           ? (checkRequest(guarded, "health", { app: registry.app, port, token }) ??
-            new SurfaceError("not_found", `There is no route ${url.pathname}.`))
+            new SurfaceError("not_found", `There is no route ${pathname}.`))
           : checkRequest(guarded, kind, { app: registry.app, port, token });
       if (failure) return sendError(response, failure);
 
@@ -92,7 +110,8 @@ export async function startServer(options: ServerOptions): Promise<SurfaceServer
         if (!authCodes.redeem(url.searchParams.get("code") ?? "")) {
           throw new SurfaceError("unauthorized", "The code is used or expired.", { hint: `Run memex-${registry.app} open again.` });
         }
-        response.writeHead(302, { ...HEADERS, "set-cookie": tokenCookie(registry.app, token), location: "/" });
+        const location = normalizeBasePath(prefix, registry.app);
+        response.writeHead(302, { ...HEADERS, "set-cookie": tokenCookie(registry.app, token, prefix), location });
         return response.end();
       }
       if (kind === "api" || kind === "upload") {
@@ -100,7 +119,7 @@ export async function startServer(options: ServerOptions): Promise<SurfaceServer
           registry,
           {
             method,
-            path: url.pathname,
+            path: pathname,
             query: url.searchParams,
             contentType: String(request.headers["content-type"] ?? ""),
             body: (limit) => readBody(request, limit),
@@ -113,6 +132,9 @@ export async function startServer(options: ServerOptions): Promise<SurfaceServer
           return response.end(answer.data);
         }
         return sendJson(response, answer.status, answer.body);
+      }
+      if (prefix && pathname !== url.pathname) {
+        request.url = `${pathname}${url.search}`;
       }
       await options.ui!(request, response);
     } catch (error) {

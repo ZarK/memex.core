@@ -14,6 +14,7 @@
       "adapter": "local",
       "mode": "isolated",
       "profile": "local-focused",
+      "laneCatalog": "builtin",
       "severityThreshold": "high",
       "promptFragments": {
         "repository": [
@@ -29,9 +30,26 @@
         "instructions": [
           "README.md",
           "docs/**/*.md"
+        ],
+        "requirements": [
+          "contracts/**/*.md",
+          "schemas/**/*.json",
+          "openapi/**/*.yaml"
         ]
       },
       "lanes": [
+        {
+          "id": "issue-compliance",
+          "required": "always",
+          "match": [],
+          "severityThreshold": "high",
+          "prompt": [],
+          "tools": [],
+          "runner": "local-host",
+          "rereview": "always-rerun",
+          "carryForwardContext": "all",
+          "route": null
+        },
         {
           "id": "code-quality",
           "required": "always",
@@ -47,6 +65,90 @@
           "id": "security",
           "required": "always",
           "match": [],
+          "severityThreshold": "high",
+          "prompt": [],
+          "tools": [],
+          "runner": "local-host",
+          "rereview": "delta",
+          "route": null
+        },
+        {
+          "id": "data-database",
+          "required": "when-matched",
+          "match": [],
+          "severityThreshold": "high",
+          "prompt": [],
+          "tools": [],
+          "runner": "local-host",
+          "rereview": "delta",
+          "route": null
+        },
+        {
+          "id": "concurrency-resource",
+          "required": "when-matched",
+          "match": [
+            "packages/desktop/src/**"
+          ],
+          "severityThreshold": "high",
+          "prompt": [],
+          "tools": [],
+          "runner": "local-host",
+          "rereview": "delta",
+          "route": null
+        },
+        {
+          "id": "performance",
+          "required": "when-matched",
+          "match": [],
+          "severityThreshold": "high",
+          "prompt": [],
+          "tools": [],
+          "runner": "local-host",
+          "rereview": "delta",
+          "route": null
+        },
+        {
+          "id": "ui-ux-accessibility",
+          "required": "when-matched",
+          "match": [
+            "packages/node-ui/**",
+            "packages/desktop/src/pages.ts"
+          ],
+          "severityThreshold": "high",
+          "prompt": [],
+          "tools": [],
+          "runner": "local-host",
+          "rereview": "delta",
+          "route": null
+        },
+        {
+          "id": "error-observability",
+          "required": "when-matched",
+          "match": [],
+          "severityThreshold": "high",
+          "prompt": [],
+          "tools": [],
+          "runner": "local-host",
+          "rereview": "delta",
+          "route": null
+        },
+        {
+          "id": "tests-quality",
+          "required": "when-matched",
+          "match": [],
+          "severityThreshold": "high",
+          "prompt": [],
+          "tools": [],
+          "runner": "local-host",
+          "rereview": "delta",
+          "route": null
+        },
+        {
+          "id": "docs-instructions",
+          "required": "when-matched",
+          "match": [
+            "contracts/**"
+          ],
           "severityThreshold": "high",
           "prompt": [],
           "tools": [],

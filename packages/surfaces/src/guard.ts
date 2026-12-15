@@ -4,6 +4,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import path from "node:path";
 import { restrictToAccount } from "./account-acl.js";
 import { SurfaceError } from "./errors.js";
+import { FORWARDED_PREFIX_HEADER, forwardedPrefix, isLoopbackAddress, normalizeBasePath } from "./subpath.js";
 
 /** A new token for one launch: 32 random bytes, base64url without padding. */
 export function newToken(): string {
@@ -15,9 +16,13 @@ export function cookieName(app: string): string {
   return `memex_${app}_token`;
 }
 
-/** The Set-Cookie value of the app's UI. */
-export function tokenCookie(app: string, token: string): string {
-  return `${cookieName(app)}=${token}; HttpOnly; SameSite=Strict; Path=/`;
+/**
+ * The Set-Cookie value of the app's UI. Scopes Path to /<app>/ when a validated prefix is given,
+ * or / when unprefixed.
+ */
+export function tokenCookie(app: string, token: string, prefix = ""): string {
+  const cookiePath = normalizeBasePath(prefix, app);
+  return `${cookieName(app)}=${token}; HttpOnly; SameSite=Strict; Path=${cookiePath}`;
 }
 
 function sameSecret(observed: string, expected: string): boolean {
@@ -48,6 +53,8 @@ export type RouteKind = "health" | "auth" | "api" | "upload" | "ui";
 export interface GuardRequest {
   method: string;
   headers: IncomingHttpHeaders;
+  /** Peer socket IP address, when known. X-Forwarded-Prefix is accepted only over loopback. */
+  remoteAddress?: string;
 }
 
 export interface GuardOptions {
@@ -72,17 +79,51 @@ function hasBody(headers: IncomingHttpHeaders): boolean {
   return headers["transfer-encoding"] !== undefined || (headers["content-length"] !== undefined && headers["content-length"] !== "0");
 }
 
+/** Checks that the Host header is strictly 127.0.0.1:<port> or localhost:<port>. */
+export function checkHost(headers: IncomingHttpHeaders, port: number): SurfaceError | null {
+  const host = String(headers.host ?? "").toLowerCase();
+  if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) {
+    return new SurfaceError("invalid_host", "The app only accepts the Host 127.0.0.1 or localhost with its port.");
+  }
+  return null;
+}
+
+function hasForwardedPrefixHeader(headers: IncomingHttpHeaders): boolean {
+  return Object.keys(headers).some((key) => key.toLowerCase() === FORWARDED_PREFIX_HEADER && headers[key] !== undefined);
+}
+
 /**
- * The request checks of contracts/surfaces.md, in order: Host (421), token (401), Origin (403), content type (415).
- * Returns the first failure, or null. Stops DNS rebinding, pages of other origins, and pages of other apps on 127.0.0.1.
+ * Checks X-Forwarded-Prefix when present: it must arrive over loopback (when remoteAddress is known)
+ * and match /<app> for the running app id.
+ */
+export function checkForwardedPrefix(request: Pick<GuardRequest, "headers" | "remoteAddress">, app: string): SurfaceError | null {
+  if (!hasForwardedPrefixHeader(request.headers)) return null;
+  if (request.remoteAddress !== undefined && !isLoopbackAddress(request.remoteAddress)) {
+    return new SurfaceError("forbidden", "X-Forwarded-Prefix is only accepted over loopback.");
+  }
+  try {
+    forwardedPrefix(request.headers, app);
+    return null;
+  } catch (error) {
+    return error instanceof SurfaceError ? error : new SurfaceError("invalid_input", `X-Forwarded-Prefix must be /${app}.`, { field: FORWARDED_PREFIX_HEADER });
+  }
+}
+
+/**
+ * The request checks of contracts/surfaces.md, in order: Host (421), X-Forwarded-Prefix (403/400), token (401),
+ * Origin (403), content type (415). Returns the first failure, or null. Stops DNS rebinding, forged gateway
+ * prefixes, pages of other origins, and pages of other apps on 127.0.0.1.
  */
 export function checkRequest(request: GuardRequest, kind: RouteKind, options: GuardOptions): SurfaceError | null {
   const { headers } = request;
   const method = request.method.toUpperCase();
+  const hostFailure = checkHost(headers, options.port);
+  if (hostFailure) return hostFailure;
+
+  const prefixFailure = checkForwardedPrefix(request, options.app);
+  if (prefixFailure) return prefixFailure;
+
   const host = String(headers.host ?? "").toLowerCase();
-  if (host !== `127.0.0.1:${options.port}` && host !== `localhost:${options.port}`) {
-    return new SurfaceError("invalid_host", "The app only accepts the Host 127.0.0.1 or localhost with its port.");
-  }
 
   if (kind === "api" || kind === "upload") {
     const token = bearer(headers);

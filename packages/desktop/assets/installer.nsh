@@ -2,7 +2,7 @@
 ; memex-desktop pack includes this file when the app has services.json.
 ;
 ; Install: the app's own program copies the services into the per-user services folder
-; (%LOCALAPPDATA%\Programs\Memex\Services, or MEMEX_SERVICES_DIR) and lists the app as a client. A failure does not
+; (%LOCALAPPDATA%\Memex\Services, or MEMEX_SERVICES_DIR) and lists the app as a client. A failure does not
 ; stop the install: every start of the app installs them again.
 ;
 ; Uninstall: the app is no longer a client; when it was the last one, the services are drained and removed. Only the

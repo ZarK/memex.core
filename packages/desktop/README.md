@@ -130,7 +130,7 @@ Every Memex app installer carries Memex.Node and Memex.User, and the app starts 
 
 | Where | What happens |
 |---|---|
-| Windows install | The NSIS hook (`assets/installer.nsh`) runs `"<program>" --memex-services=install`: the shell copies the services into `%LOCALAPPDATA%\Programs\Memex\Services` (or `MEMEX_SERVICES_DIR`), lists the app in `clients/<app>.json`, and exits. It shows no window. A failure does not stop the install. |
+| Windows install | The NSIS hook (`assets/installer.nsh`) runs `"<program>" --memex-services=install`: the shell copies the services into `%LOCALAPPDATA%\Memex\Services` (or `MEMEX_SERVICES_DIR`), lists the app in `clients/<app>.json`, and exits. It shows no window. A failure does not stop the install. |
 | Every start | Before the server starts, the shell installs the carried versions that are missing (the same step), so a dmg app, an AppImage or a failed installer hook gets them too. The log says what it did (`services:` lines in `desktop.log`); a failure is logged and the app starts anyway. |
 | Copy | Under `services.lock`: into `.partial-<version>-<random>`, each file checked against its source by SHA-256, then renamed into place. A version is not copied when two newer ones are installed. The two newest versions of each service stay; older ones are removed unless they run. |
 | Windows uninstall | The NSIS hook runs `--memex-services=uninstall` before the files go (not on an update): the app's client entry goes. When no other app is a client, each service that runs from the folder gets `POST /v1/drain`, the shell waits for it to stop (at most 70 s), and removes the service folders and the services folder. |

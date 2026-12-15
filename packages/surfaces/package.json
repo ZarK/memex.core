@@ -20,6 +20,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./subpath": {
+      "types": "./dist/subpath.d.ts",
+      "import": "./dist/subpath.js"
     }
   },
   "bin": {

@@ -47,6 +47,8 @@ export {
 export { AppLockedError, acquireAppLock, appLockPath } from "./lock.js";
 export type { AppLock, AppLockInfo, AppLockOptions } from "./lock.js";
 export { CACHEDIR_SIGNATURE, CACHEDIR_TAG_TEXT, SPOTLIGHT_MARKER, markCacheFolder } from "./cache.js";
+export { TIME_MACHINE_EXCLUDE_ATTR, TIME_MACHINE_EXCLUDE_VALUE_HEX, markPacksFolder } from "./packs.js";
+export type { MarkPacksFolderOptions, MarkPacksFolderResult } from "./packs.js";
 export { electronPaths } from "./electron.js";
 export type { ElectronPaths } from "./electron.js";
 export { MEMEX_README_TEXT, MEMEX_README_VERSION, writeMemexReadme } from "./readme.js";
