@@ -2,11 +2,13 @@ import type { NodeClient } from "@tjalve/memex-node-client";
 
 /**
  * A browser cannot reach the pipe or socket of Memex.Node, so the app's own server passes the settings calls on. Only
- * these routes pass: the settings of Node (node-api.md), and no work, leases, or drain.
+ * these routes pass: the settings and live status views of Node (contracts/node-api.md), and no work, leases, or drain.
  */
 const ID = "[a-z0-9][a-z0-9._-]*";
 
 const ALLOWED: ReadonlyArray<readonly [string, RegExp]> = [
+  ["GET", /^\/v1\/status$/],
+  ["GET", /^\/v1\/queue$/],
   ["GET", /^\/v1\/packs$/],
   ["GET", /^\/v1\/packs\/location$/],
   ["PUT", /^\/v1\/packs\/location$/],
@@ -23,6 +25,16 @@ const ALLOWED: ReadonlyArray<readonly [string, RegExp]> = [
   ["GET", /^\/v1\/functions$/],
   ["GET", /^\/v1\/routes$/],
   ["PUT", /^\/v1\/routes$/],
+  ["GET", /^\/v1\/network$/],
+  ["PATCH", /^\/v1\/network$/],
+  ["POST", /^\/v1\/network\/pair$/],
+  ["DELETE", /^\/v1\/network\/pair$/],
+  ["DELETE", new RegExp(`^/v1/network/devices/${ID}$`)],
+  ["GET", /^\/v1\/nodes$/],
+  ["PATCH", new RegExp(`^/v1/nodes/${ID}$`)],
+  ["DELETE", new RegExp(`^/v1/nodes/${ID}$`)],
+  ["POST", /^\/v1\/pause$/],
+  ["POST", /^\/v1\/resume$/],
 ];
 
 export interface NodeUiRequest {
@@ -39,6 +51,7 @@ export interface NodeUiResponse {
 }
 
 export function isNodeUiRoute(method: string, path: string): boolean {
+  if (path.includes("..") || path.includes("?") || path.includes("#") || path.includes("%")) return false;
   return ALLOWED.some(([m, pattern]) => m === method && pattern.test(path));
 }
 

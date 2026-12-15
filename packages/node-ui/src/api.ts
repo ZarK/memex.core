@@ -1,4 +1,4 @@
-/** What the elements read of Node (openapi/node.v1.yaml). The browser bundle imports no Node code. */
+/** What the elements read of Node (contracts/node-api.md). The browser bundle imports no Node code. */
 export interface PackVersion {
   version: string;
   digest: string;
@@ -85,6 +85,117 @@ export interface NodeFunction {
   state: string;
   reason?: string;
 }
+
+export type PairingKind = "device" | "computer" | "node";
+
+export interface PairingSession {
+  id: string;
+  kind: PairingKind;
+  /** 8-character pairing code valid for 10 minutes. */
+  code: string;
+  /** Pairing link encoded into the QR code and copied by the user. */
+  link: string;
+  /** ISO-8601 expiration timestamp. */
+  expiresAt: string;
+}
+
+export interface PairedDevice {
+  id: string;
+  name: string;
+  kind?: string;
+  address?: string | null;
+  lastActiveAt: string | null;
+}
+
+export interface PauseState {
+  paused: boolean;
+  until: string | null;
+  indefinite: boolean;
+}
+
+export interface NetworkSettings {
+  computerName: string;
+  allowNetworkDevices: boolean;
+  allowRemoteCompute: boolean;
+  autostart: boolean;
+  pause: PauseState;
+  lanAddresses: string[];
+  vpnAddresses: string[];
+  port: number;
+  bindAddress?: string;
+  pairedDevices: PairedDevice[];
+  activePairing?: PairingSession | null;
+}
+
+export interface NetworkSettingsPatch {
+  computerName?: string;
+  allowNetworkDevices?: boolean;
+  allowRemoteCompute?: boolean;
+  autostart?: boolean;
+  port?: number;
+  bindAddress?: string;
+}
+
+export interface NodeHardware {
+  gpu?: string | null;
+  vramBytes?: number | null;
+  cpu?: string | null;
+  cores?: number | null;
+}
+
+export type ComputeNodeState = "online" | "idle" | "running" | "paused" | "offline";
+
+export interface ComputeNode {
+  id: string;
+  local: boolean;
+  name: string;
+  enabled: boolean;
+  address: string | null;
+  hardware: NodeHardware;
+  state: ComputeNodeState;
+  activeStage?: string | null;
+  warmModel?: string | null;
+  throughputItemsPerSec?: number | null;
+  lastSeenAt?: string | null;
+}
+
+export interface RegisteredAppSummary {
+  app: string;
+  name?: string;
+  version?: string;
+}
+
+export interface NodeStatus {
+  version: string;
+  computerName?: string;
+  state?: ComputeNodeState;
+  pause?: PauseState;
+  devices?: Array<{ name: string; kind?: string; vramBytes?: number; cores?: number }>;
+  activeStage?: string | null;
+  warmModel?: string | null;
+  throughputItemsPerSec?: number | null;
+  apps?: RegisteredAppSummary[];
+  packs?: { installed: number; totalBytes: number };
+  backends?: Array<{ id: string; label: string; type?: string; state: "available" | "unavailable" }>;
+}
+
+export interface NodeQueueItem {
+  id: string;
+  app?: string;
+  function?: string;
+  state?: string;
+  reason?: string;
+  detail?: string;
+}
+
+export interface NodeQueue {
+  remaining: number;
+  running?: number;
+  estimatedSeconds?: number | null;
+  items?: NodeQueueItem[];
+}
+
+export type PauseMode = "hour" | "indefinite";
 
 /** A refusal of Node, with the message of its error body. */
 export class NodeUiError extends Error {
@@ -180,5 +291,53 @@ export class NodeUiApi {
 
   putRoutes(routes: Routes): Promise<Routes> {
     return this.#json("PUT", "/v1/routes", routes);
+  }
+
+  status(): Promise<NodeStatus> {
+    return this.#json("GET", "/v1/status");
+  }
+
+  queue(): Promise<NodeQueue> {
+    return this.#json("GET", "/v1/queue");
+  }
+
+  network(): Promise<NetworkSettings> {
+    return this.#json("GET", "/v1/network");
+  }
+
+  patchNetwork(patch: NetworkSettingsPatch): Promise<NetworkSettings> {
+    return this.#json("PATCH", "/v1/network", patch);
+  }
+
+  startPairing(kind: PairingKind): Promise<PairingSession> {
+    return this.#json("POST", "/v1/network/pair", { kind });
+  }
+
+  async cancelPairing(): Promise<void> {
+    await this.#call("DELETE", "/v1/network/pair");
+  }
+
+  async removeDevice(id: string): Promise<void> {
+    await this.#call("DELETE", `/v1/network/devices/${encodeURIComponent(id)}`);
+  }
+
+  async nodes(): Promise<ComputeNode[]> {
+    return (await this.#json<{ items: ComputeNode[] }>("GET", "/v1/nodes")).items;
+  }
+
+  patchNode(id: string, body: { enabled: boolean }): Promise<ComputeNode> {
+    return this.#json("PATCH", `/v1/nodes/${encodeURIComponent(id)}`, body);
+  }
+
+  async removeNode(id: string): Promise<void> {
+    await this.#call("DELETE", `/v1/nodes/${encodeURIComponent(id)}`);
+  }
+
+  pause(mode: PauseMode): Promise<PauseState> {
+    return this.#json("POST", "/v1/pause", mode === "hour" ? { mode: "hour", durationSeconds: 3600 } : { mode: "indefinite", durationSeconds: null });
+  }
+
+  resume(): Promise<PauseState> {
+    return this.#json("POST", "/v1/resume", {});
   }
 }

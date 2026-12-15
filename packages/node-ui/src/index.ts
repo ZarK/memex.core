@@ -1,4 +1,57 @@
 export { NodeUiApi, NodeUiError } from "./api.js";
-export type { Backend, BackendModel, FoundBackend, NodeFunction, Pack, PackLocation, PackVersion, Route, RouteTarget, Routes } from "./api.js";
-export { MemexNodeBackends, MemexNodeLocation, MemexNodePacks, defineMemexNodeElements } from "./elements.js";
-export { escapeHtml, formatBytes } from "./views.js";
+export type {
+  Backend,
+  BackendModel,
+  ComputeNode,
+  ComputeNodeState,
+  FoundBackend,
+  NetworkSettings,
+  NetworkSettingsPatch,
+  NodeFunction,
+  NodeHardware,
+  NodeQueue,
+  NodeQueueItem,
+  NodeStatus,
+  Pack,
+  PackLocation,
+  PackVersion,
+  PairedDevice,
+  PairingKind,
+  PairingSession,
+  PauseMode,
+  PauseState,
+  RegisteredAppSummary,
+  Route,
+  RouteTarget,
+  Routes,
+} from "./api.js";
+export {
+  MemexNodeBackends,
+  MemexNodeDashboard,
+  MemexNodeLocation,
+  MemexNodeNetwork,
+  MemexNodePacks,
+  MemexNodePool,
+  defineMemexNodeElements,
+} from "./elements.js";
+export {
+  backendsView,
+  combinedPoolThroughput,
+  computePoolView,
+  escapeHtml,
+  formatBytes,
+  formatDuration,
+  formatHardwareSummary,
+  formatPairingCode,
+  formatPairingRemaining,
+  formatThroughput,
+  licenseView,
+  locationView,
+  networkView,
+  packSize,
+  packsView,
+  pairingCardView,
+  renderQrSvg,
+  styles,
+} from "./views.js";
+export type { BackendsState, ComputePoolState, LocationState, NetworkState, PacksState } from "./views.js";

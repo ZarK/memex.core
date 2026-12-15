@@ -56,17 +56,19 @@ describe("publish tag resolution", () => {
     }
   });
 
-  it("never stages a held-back package, by set tag or by package tag", async () => {
-    // A package that stays in the workspace but is not released is private, and is not in
-    // the release catalog. Bring it back by removing "private" and listing it again.
-    for (const held of [{ key: "memex-node-ui", packageJson: "packages/node-ui/package.json" }]) {
-      const manifest = JSON.parse(readFileSync(path.join(repoRoot, held.packageJson), "utf8"));
-      assert.equal(manifest.private, true, `${held.packageJson} must be private while it is held back`);
-      assert.ok(!PUBLISH_SET_ORDER.includes(held.key), `${held.key} is in the release catalog`);
-      const plan = await resolvePublishTag(`publish-set-v${setVersion}`, repoRoot);
-      assert.ok(!plan.packages.some(entry => entry.packageName === manifest.name), `${manifest.name} is in the set plan`);
-      await assert.rejects(resolvePublishTag(`publish-${held.key}-v${manifest.version}`, repoRoot), /Unknown package key/);
-    }
+  it("includes @tjalve/memex-node-ui in release order after memex-node-client and never stages private packages", async () => {
+    const manifest = JSON.parse(readFileSync(path.join(repoRoot, "packages/node-ui/package.json"), "utf8"));
+    assert.notEqual(manifest.private, true, "packages/node-ui/package.json must be public");
+    assert.ok(PUBLISH_SET_ORDER.includes("memex-node-ui"), "memex-node-ui must be in the release catalog");
+    assert.ok(PUBLISH_SET_ORDER.indexOf("memex-node-client") < PUBLISH_SET_ORDER.indexOf("memex-node-ui"));
+    const plan = await resolvePublishTag(`publish-set-v${setVersion}`, repoRoot);
+    const nodeUi = plan.packages.find(entry => entry.packageKey === "memex-node-ui");
+    assert.ok(nodeUi, "memex-node-ui must be in the set plan");
+    assert.deepEqual(nodeUi.imports, [".", "./server"]);
+    const single = await resolvePublishTag(`publish-memex-node-ui-v${manifest.version}`, repoRoot);
+    assert.equal(single.mode, "package");
+    assert.equal(single.packages[0].packageName, "@tjalve/memex-node-ui");
+    await assert.rejects(resolvePublishTag("publish-private-only-v0.1.0", repoRoot), /Unknown package key/);
   });
 
   it("maps the emergency single-package tag to one package and its own commands", async () => {
