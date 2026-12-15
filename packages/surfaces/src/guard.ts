@@ -109,20 +109,10 @@ export function checkForwardedPrefix(request: Pick<GuardRequest, "headers" | "re
   }
 }
 
-/**
- * The request checks of contracts/surfaces.md, in order: Host (421), X-Forwarded-Prefix (403/400), token (401),
- * Origin (403), content type (415). Returns the first failure, or null. Stops DNS rebinding, forged gateway
- * prefixes, pages of other origins, and pages of other apps on 127.0.0.1.
- */
-export function checkRequest(request: GuardRequest, kind: RouteKind, options: GuardOptions): SurfaceError | null {
+/** Checks token/cookie (401), Origin (403), and Content-Type (415) after Host and X-Forwarded-Prefix have passed. */
+export function checkRequestAccess(request: GuardRequest, kind: RouteKind, options: GuardOptions): SurfaceError | null {
   const { headers } = request;
   const method = request.method.toUpperCase();
-  const hostFailure = checkHost(headers, options.port);
-  if (hostFailure) return hostFailure;
-
-  const prefixFailure = checkForwardedPrefix(request, options.app);
-  if (prefixFailure) return prefixFailure;
-
   const host = String(headers.host ?? "").toLowerCase();
 
   if (kind === "api" || kind === "upload") {
@@ -153,6 +143,19 @@ export function checkRequest(request: GuardRequest, kind: RouteKind, options: Gu
     }
   }
   return null;
+}
+
+/**
+ * The request checks of contracts/surfaces.md, in order: Host (421), X-Forwarded-Prefix (403/400), token (401),
+ * Origin (403), content type (415). Returns the first failure, or null. Stops DNS rebinding, forged gateway
+ * prefixes, pages of other origins, and pages of other apps on 127.0.0.1.
+ */
+export function checkRequest(request: GuardRequest, kind: RouteKind, options: GuardOptions): SurfaceError | null {
+  return (
+    checkHost(request.headers, options.port) ??
+    checkForwardedPrefix(request, options.app) ??
+    checkRequestAccess(request, kind, options)
+  );
 }
 
 /** One-use codes for GET /auth, valid for 60 seconds. The token itself is never in a URL. */

@@ -69,7 +69,7 @@ An app serves `/health`, `/auth`, `/api/v1`, and its UI routes identically at `/
 | `POST /api/v1/uploads` | Bearer token | Stores a file for a later call (see [Files](#files)). |
 | `GET /api/v1/files/<id>` | Bearer token | Returns a file that a capability made. |
 | `POST /api/v1/auth/code` | Bearer token | Returns a code for one use of `/auth` (see [Token](#token)). |
-| `GET /auth?code=<code>` | the code | Sets the cookie and redirects to `/`. |
+| `GET /auth?code=<code>` | the code | Sets the cookie and redirects to `/` (or `/<app>/` behind the gateway). |
 | The UI routes of the app | cookie | The pages of the app and the routes that only its own pages use. |
 
 A JSON body is at most 25 MB. Larger content goes through uploads.

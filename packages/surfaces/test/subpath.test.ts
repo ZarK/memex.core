@@ -270,9 +270,14 @@ describe("startServer subpath gateway routing", () => {
     expect(noHeader.status).toBe(401);
     expect(JSON.parse(noHeader.text).error.code).toBe("unauthorized");
 
-    // Protocol-relative request path must NOT normalize to /health.
+    // Protocol-relative request path must NOT normalize to /health, and /<app>//x must not pass //x to the UI handler.
     const protoRelative = await localRequest(`${server.url}//evil.example/health`);
     expect(protoRelative.status).toBe(401);
+    const doubleSlashUi = await localRequest(`${server.url}/photos//evil.example`, {
+      headers: { cookie: `memex_photos_token=${server.token}`, ...prefixHeader },
+    });
+    expect(doubleSlashUi.status).toBe(400);
+    expect(JSON.parse(doubleSlashUi.text).error.code).toBe("invalid_input");
 
     // Malformed or mismatched X-Forwarded-Prefix gets 400 invalid_input.
     for (const bad of ["/other", "/photos/", "/photos/sub", "", "photos", "/../photos"]) {

@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { ORIGIN_HEADER, forwardedOrigin, handleApiV1 } from "./api-v1.js";
 import { SurfaceError, errorBody } from "./errors.js";
 import { FileStore } from "./files.js";
-import { AuthCodes, checkForwardedPrefix, checkHost, checkRequest, newToken, routeKind, tokenCookie } from "./guard.js";
+import { AuthCodes, checkForwardedPrefix, checkHost, checkRequestAccess, newToken, routeKind, tokenCookie } from "./guard.js";
 import type { Registry } from "./registry.js";
 import { forwardedPrefix, normalizeBasePath, stripForwardedPrefix } from "./subpath.js";
 
@@ -92,12 +92,12 @@ export async function startServer(options: ServerOptions): Promise<SurfaceServer
       const prefix = forwardedPrefix(guarded.headers, registry.app);
       const pathname = stripForwardedPrefix(url.pathname, prefix);
       const kind = routeKind(pathname);
-      // A headless tool has no UI routes; only the Host and prefix checks come before its 404.
+      // A headless tool has no UI routes; only the Host, prefix, Origin, and content-type checks come before its 404.
       const failure =
         kind === "ui" && !options.ui
-          ? (checkRequest(guarded, "health", { app: registry.app, port, token }) ??
+          ? (checkRequestAccess(guarded, "health", { app: registry.app, port, token }) ??
             new SurfaceError("not_found", `There is no route ${pathname}.`))
-          : checkRequest(guarded, kind, { app: registry.app, port, token });
+          : checkRequestAccess(guarded, kind, { app: registry.app, port, token });
       if (failure) return sendError(response, failure);
 
       if (kind === "health") {
@@ -132,6 +132,9 @@ export async function startServer(options: ServerOptions): Promise<SurfaceServer
           return response.end(answer.data);
         }
         return sendJson(response, answer.status, answer.body);
+      }
+      if (pathname.startsWith("//")) {
+        return sendError(response, new SurfaceError("invalid_input", "Request path must not start with multiple slashes."));
       }
       if (prefix && pathname !== url.pathname) {
         request.url = `${pathname}${url.search}`;

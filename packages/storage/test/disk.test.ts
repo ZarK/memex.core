@@ -257,6 +257,12 @@ describe("markPacksFolder", () => {
     expect(bytes.subarray(0, 8).toString("ascii")).toBe("bplist00");
     expect(bytes.subarray(11, 28).toString("ascii")).toBe("com.apple.backupd");
     expect(bytes.length).toBe(61);
+    expect(bytes[28]).toBe(8);
+    expect(bytes[35]).toBe(1);
+    expect(bytes[36]).toBe(1);
+    expect(bytes.readBigUInt64BE(37)).toBe(1n);
+    expect(bytes.readBigUInt64BE(45)).toBe(0n);
+    expect(bytes.readBigUInt64BE(53)).toBe(28n);
   });
 
   it("propagates errors when setting the macOS xattr fails instead of coercing to success", async () => {
