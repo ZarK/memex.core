@@ -117,8 +117,8 @@ export async function fetchElectron(options: FetchElectronOptions = {}): Promise
   }
   const targetMatches = currentVersion === version && existsSync(path.join(dist, executable)) && (currentMarker === null ? platform === process.platform && arch === process.arch : currentMarker === expectedMarker);
   if (!targetMatches) {
-    if (existsSync(dist) && currentMarker !== null && currentMarker !== expectedMarker) {
-      log(`Replacing ${dist} (${currentMarker} -> ${expectedMarker})`);
+    if (existsSync(dist)) {
+      log(`Replacing ${dist} (${currentMarker ?? "unmarked"} -> ${expectedMarker})`);
       rmSync(dist, { recursive: true, force: true });
     }
     log(`Unpacking into ${dist}`);

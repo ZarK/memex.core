@@ -210,6 +210,7 @@ export interface DesktopInstallPaths {
   folder: string;
   windowsInstallDir: string;
   windowsNsisInstallDir: string;
+  windowsExecutableStem: string;
   windowsExecutable: string;
   macAppName: string;
   macInstallPath: string;
@@ -229,6 +230,7 @@ export function installPaths(options: Pick<BuilderOptions, "app" | "installFolde
     folder,
     windowsInstallDir: `%LOCALAPPDATA%\\Memex\\Programs\\${folder}`,
     windowsNsisInstallDir: `$LOCALAPPDATA\\Memex\\Programs\\${folder}`,
+    windowsExecutableStem: stem,
     windowsExecutable: `${stem}.exe`,
     macAppName: `${stem}.app`,
     macInstallPath: `/Applications/${stem}.app`,
@@ -410,7 +412,7 @@ export function builderConfig(options: BuilderOptions): Record<string, unknown> 
     },
     win: {
       icon: `${icons}/icon.ico`,
-      executableName: paths.macExecutable,
+      executableName: paths.windowsExecutableStem,
       // Set the program's icon and version resources; sign nothing until a certificate is chosen.
       signAndEditExecutable: true,
       signExecutable: false,
@@ -433,6 +435,8 @@ export function builderConfig(options: BuilderOptions): Record<string, unknown> 
     },
     mac: {
       icon: `${icons}/icon.icns`,
+      // electron-builder derives AppInfo.productFilename (and therefore <productFilename>.app and Contents/MacOS/<productFilename>)
+      // from mac.executableName, producing Memex<Folder>.app (Memex.app for home) with zero spaces while CFBundleDisplayName keeps productName.
       executableName: paths.macExecutable,
       extendInfo: {
         CFBundleDisplayName: options.productName,

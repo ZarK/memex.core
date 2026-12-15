@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,6 +51,7 @@ describe("zero-space installation paths", () => {
       folder: "Photos",
       windowsInstallDir: "%LOCALAPPDATA%\\Memex\\Programs\\Photos",
       windowsNsisInstallDir: "$LOCALAPPDATA\\Memex\\Programs\\Photos",
+      windowsExecutableStem: "MemexPhotos",
       windowsExecutable: "MemexPhotos.exe",
       macAppName: "MemexPhotos.app",
       macInstallPath: "/Applications/MemexPhotos.app",
@@ -64,6 +66,7 @@ describe("zero-space installation paths", () => {
       folder: "Home",
       windowsInstallDir: "%LOCALAPPDATA%\\Memex\\Programs\\Home",
       windowsNsisInstallDir: "$LOCALAPPDATA\\Memex\\Programs\\Home",
+      windowsExecutableStem: "Memex",
       windowsExecutable: "Memex.exe",
       macAppName: "Memex.app",
       macInstallPath: "/Applications/Memex.app",
@@ -113,6 +116,38 @@ describe("zero-space installation paths", () => {
     expect(homeConfig.linux.executableName).toBe("memex");
     expect(homeConfig.win.extraResources).toEqual([{ from: "build/cli-shims/win32", to: "bin", filter: ["memex.exe"] }]);
     expect(homeConfig.linux.extraResources).toEqual([{ from: "build/cli-shims/linux", to: "bin", filter: ["memex"] }]);
+  });
+
+  it("derives zero-space .app bundle names in electron-builder AppInfo while keeping spaced CFBundleDisplayName", () => {
+    const req = createRequire(path.join(REPO_ROOT, "packages", "desktop", "examples", "hello", "package.json"));
+    const { AppInfo } = req("electron-builder") as {
+      AppInfo: new (info: Record<string, unknown>, buildVersion: unknown, platformOptions: Record<string, unknown>, normalizeNfd: boolean) => {
+        productFilename: string;
+        productName: string;
+      };
+    };
+
+    const photosConfig = builderConfig({ app: "photos", productName: "Memex Photos", files: ["main.mjs"] }) as Record<string, any>;
+    const photosInfo = new AppInfo(
+      { config: photosConfig, metadata: { name: "memex-photos", version: "1.0.0" } },
+      undefined,
+      photosConfig.mac,
+      true,
+    );
+    expect(`${photosInfo.productFilename}.app`).toBe("MemexPhotos.app");
+    expect(photosInfo.productName).toBe("Memex Photos");
+    expect(photosConfig.mac.extendInfo.CFBundleDisplayName).toBe("Memex Photos");
+
+    const homeConfig = builderConfig({ app: "home", productName: "Memex", files: ["main.mjs"] }) as Record<string, any>;
+    const homeInfo = new AppInfo(
+      { config: homeConfig, metadata: { name: "memex-home", version: "1.0.0" } },
+      undefined,
+      homeConfig.mac,
+      true,
+    );
+    expect(`${homeInfo.productFilename}.app`).toBe("Memex.app");
+    expect(homeInfo.productName).toBe("Memex");
+    expect(homeConfig.mac.extendInfo.CFBundleDisplayName).toBe("Memex");
   });
 
   it("names CLI shims and executables consistently for home and non-home apps", () => {

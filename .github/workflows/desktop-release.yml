@@ -602,7 +602,7 @@ jobs:
                 -e SMOKE_EXPECT="$EXPECT" \
                 -e SMOKE_TIMEOUT="$TIMEOUT" \
                 fedora:latest bash -euo pipefail -c '
-                  dnf install -y -q xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon dbus-x11 alsa-lib mesa-libgbm "$RPM_FILE"
+                  dnf install -y -q shadow-utils xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon dbus-x11 alsa-lib mesa-libgbm "$RPM_FILE"
                   rpm_list=$(rpm -qlp "$RPM_FILE")
                   entry=$(printf "%s\n" "$rpm_list" | grep "\.desktop$" | head -1)
                   cat "$entry"
@@ -612,13 +612,19 @@ jobs:
                   case "$program" in /opt/memex/*) ;; *) echo "Unexpected rpm path: $program"; exit 1 ;; esac
                   exec_name=$(basename "$program")
                   test -L "/usr/bin/$exec_name"
-                  mkdir -p /work/scratch
-                  for v in MEMEX_HOME MEMEX_ARCHIVE_HOME MEMEX_APPS_DIR MEMEX_PHOTOS_LIBRARY MEMEX_PACKS_DIR MEMEX_LOCAL_ROOT MEMEX_SERVICES_DIR; do
-                    export "$v=/work/scratch/$v"
-                  done
-                  export MEMEX_DESKTOP_SMOKE=/work/result
-                  if [ -n "$SMOKE_EXPECT" ]; then export MEMEX_DESKTOP_SMOKE_EXPECT="$SMOKE_EXPECT"; fi
-                  timeout "$SMOKE_TIMEOUT" dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" "$program" --no-sandbox --disable-gpu
+                  useradd -m smoke
+                  mkdir -p /work/scratch /work/result
+                  chown -R smoke:smoke /work
+                  export PROGRAM="$program"
+                  su -s /bin/bash smoke -c '\''
+                    set -euo pipefail
+                    for v in MEMEX_HOME MEMEX_ARCHIVE_HOME MEMEX_APPS_DIR MEMEX_PHOTOS_LIBRARY MEMEX_PACKS_DIR MEMEX_LOCAL_ROOT MEMEX_SERVICES_DIR; do
+                      export "$v=/work/scratch/$v"
+                    done
+                    export MEMEX_DESKTOP_SMOKE=/work/result
+                    if [ -n "${SMOKE_EXPECT:-}" ]; then export MEMEX_DESKTOP_SMOKE_EXPECT="$SMOKE_EXPECT"; fi
+                    timeout "$SMOKE_TIMEOUT" dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" "$PROGRAM" --no-sandbox --disable-gpu
+                  '\''
                 '
               verify_container_smoke "fedora-rpm-$ARCH" "$work/fedora-rpm/result"
 
@@ -643,13 +649,19 @@ jobs:
                     case "$program" in /opt/memex/*) ;; *) echo "Unexpected pacman path: $program"; exit 1 ;; esac
                     exec_name=$(basename "$program")
                     test -L "/usr/bin/$exec_name"
-                    mkdir -p /work/scratch
-                    for v in MEMEX_HOME MEMEX_ARCHIVE_HOME MEMEX_APPS_DIR MEMEX_PHOTOS_LIBRARY MEMEX_PACKS_DIR MEMEX_LOCAL_ROOT MEMEX_SERVICES_DIR; do
-                      export "$v=/work/scratch/$v"
-                    done
-                    export MEMEX_DESKTOP_SMOKE=/work/result
-                    if [ -n "$SMOKE_EXPECT" ]; then export MEMEX_DESKTOP_SMOKE_EXPECT="$SMOKE_EXPECT"; fi
-                    timeout "$SMOKE_TIMEOUT" dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" "$program" --no-sandbox --disable-gpu
+                    useradd -m smoke
+                    mkdir -p /work/scratch /work/result
+                    chown -R smoke:smoke /work
+                    export PROGRAM="$program"
+                    su -s /bin/bash smoke -c '\''
+                      set -euo pipefail
+                      for v in MEMEX_HOME MEMEX_ARCHIVE_HOME MEMEX_APPS_DIR MEMEX_PHOTOS_LIBRARY MEMEX_PACKS_DIR MEMEX_LOCAL_ROOT MEMEX_SERVICES_DIR; do
+                        export "$v=/work/scratch/$v"
+                      done
+                      export MEMEX_DESKTOP_SMOKE=/work/result
+                      if [ -n "${SMOKE_EXPECT:-}" ]; then export MEMEX_DESKTOP_SMOKE_EXPECT="$SMOKE_EXPECT"; fi
+                      timeout "$SMOKE_TIMEOUT" dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" "$PROGRAM" --no-sandbox --disable-gpu
+                    '\''
                   '
                 verify_container_smoke "arch-pacman-$ARCH" "$work/arch-pacman/result"
               else
