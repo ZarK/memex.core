@@ -74,19 +74,19 @@ describe("subpath helpers", () => {
     expect(isLoopbackAddress("127.0.0.1")).toBe(true);
     expect(isLoopbackAddress("::1")).toBe(true);
     expect(isLoopbackAddress("::ffff:127.0.0.1")).toBe(true);
-    expect(isLoopbackAddress("192.168.1.20")).toBe(false);
+    expect(isLoopbackAddress("198.51.100.20")).toBe(false);
     expect(isLoopbackAddress("0.0.0.0")).toBe(false);
 
     expect(checkForwardedPrefix({ headers: { "x-forwarded-prefix": "/photos" }, remoteAddress: "127.0.0.1" }, "photos")).toBeNull();
     expect(checkForwardedPrefix({ headers: { "x-forwarded-prefix": "/photos" }, remoteAddress: "::1" }, "photos")).toBeNull();
 
-    const remote = checkForwardedPrefix({ headers: { "x-forwarded-prefix": "/photos" }, remoteAddress: "192.168.1.20" }, "photos");
+    const remote = checkForwardedPrefix({ headers: { "x-forwarded-prefix": "/photos" }, remoteAddress: "198.51.100.20" }, "photos");
     expect(remote?.status).toBe(403);
     expect(remote?.code).toBe("forbidden");
 
     const token = newToken();
     const guardFailure = checkRequest(
-      { method: "GET", headers: { host: "127.0.0.1:5000", "x-forwarded-prefix": "/photos" }, remoteAddress: "10.0.0.9" },
+      { method: "GET", headers: { host: "127.0.0.1:5000", "x-forwarded-prefix": "/photos" }, remoteAddress: "203.0.113.9" },
       "health",
       { app: "photos", port: 5000, token },
     );
