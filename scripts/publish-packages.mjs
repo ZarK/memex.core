@@ -21,6 +21,7 @@ export const RELEASE_PACKAGES = Object.freeze([
   { key: "memex-surfaces", path: "packages/surfaces", commands: ["memex-surfaces"] },
   { key: "memex-node-client", path: "packages/node-client", commands: [] },
   { key: "memex-packs", path: "packages/packs", commands: [] },
+  { key: "memex-node-ui", path: "packages/node-ui", commands: [], imports: [".", "./server"] },
   { key: "memex-user-client", path: "packages/user-client", commands: [] },
   // The main entry imports Electron, a peer dependency; the installed check imports the
   // server and build entries instead.

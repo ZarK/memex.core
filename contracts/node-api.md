@@ -49,9 +49,12 @@ Node is one service for each OS login account: the account that a person signs i
 | `POST /v1/sessions/prepare`; `GET /v1/realtime`; `DELETE /v1/sessions/{id}` | Live voice and vision sessions |
 | `GET /v1/packs`; `GET`, `DELETE /v1/packs/{id}`; `POST /v1/packs/{id}/install`; `GET /v1/packs/{id}/events`; `GET /v1/packs/{id}/license`; `POST /v1/packs/{id}/accept`; `GET`, `PUT /v1/packs/location` | The pack store |
 | `GET`, `POST /v1/backends`; `POST /v1/backends/discover`; `PATCH`, `DELETE /v1/backends/{id}` | Backends that the user adds |
+| `GET`, `PATCH /v1/network`; `POST`, `DELETE /v1/network/pair`; `DELETE /v1/network/devices/{id}` | Computer identity, LAN/VPN gateway settings, device pairing, paired device revocation, remote compute permission, and sign-in autostart |
+| `GET /v1/nodes`; `PATCH`, `DELETE /v1/nodes/{id}` | Multi-Node compute pool membership, per-Node enable/disable toggles, and hardware/throughput state |
+| `POST /v1/pause`; `POST /v1/resume` | Pause AI jobs (for 1 hour or until resumed) and resume scheduled execution |
 | `GET /v1/models`; `POST /v1/chat/completions`; `POST /v1/embeddings`; `POST /v1/audio/transcriptions`; `POST /v1/audio/speech`; `GET /v1/audio/voices` | The OpenAI-compatible subset |
 
-`PUT /v1/routes`, the writes to `/v1/backends`, and `PUT /v1/packs/location` change the settings of Node. They are for the Node settings UI (`@tjalve/memex-node-ui`) and the `memex-node` CLI. An app calls them only for an action of the user.
+`PUT /v1/routes`, the writes to `/v1/backends`, `PUT /v1/packs/location`, `/v1/network*`, `/v1/nodes*`, `/v1/pause`, and `/v1/resume` change the settings of Node. They are for the Node settings UI (`@tjalve/memex-node-ui`) and the `memex-node` CLI. An app calls them only for an action of the user.
 
 ## Drain
 
