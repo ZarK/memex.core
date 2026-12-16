@@ -54,10 +54,12 @@ const stopped: AppRecord = {
 
 describe("the contract fixtures", () => {
   it("parses every app record fixture", async () => {
-    for (const name of ["app-photos.json", "app-node.json", "app-contacts-stopped.json"]) {
+    for (const name of ["app-photos.json", "app-node.json", "app-contacts-stopped.json", "app-user-args.json"]) {
       const record = parseAppRecord(await fixture(name));
       expect(record.format).toBe("memex.app/1");
     }
+    const withArgs = parseAppRecord(await fixture("app-user-args.json"));
+    expect(withArgs.args).toEqual(["/opt/memex-user/dist/bin.js", "serve"]);
   });
 
   it("matches the error body fixture", async () => {
@@ -82,6 +84,15 @@ describe("parseAppRecord", () => {
     expect(() => parseAppRecord({ ...stopped, kind: "daemon" })).toThrow(/kind/);
     expect(parseAppRecord({ ...stopped, running: { ...running, socket: "\\\\.\\pipe\\memex-node-3f9c2a7d41b0e865" } }).running?.socket).toBeDefined();
     expect(parseAppRecord({ ...stopped, running: { ...running, socket: "/home/alex/.local/state/memex/node/node.sock" } }).running?.socket).toBeDefined();
+  });
+
+  it("accepts optional args and refuses non-string args entries", () => {
+    expect(parseAppRecord({ ...stopped, args: ["dist/bin.js", "serve"] }).args).toEqual(["dist/bin.js", "serve"]);
+    expect(parseAppRecord({ ...stopped, args: [] }).args).toEqual([]);
+    expect(parseAppRecord(stopped).args).toBeUndefined();
+    expect(() => parseAppRecord({ ...stopped, args: "serve" })).toThrow(/args/);
+    expect(() => parseAppRecord({ ...stopped, args: ["serve", 42] })).toThrow(/args/);
+    expect(() => parseAppRecord({ ...stopped, args: [null] })).toThrow(/args/);
   });
 
   it("refuses a socket that is not a local named pipe or an absolute path", () => {
@@ -289,6 +300,30 @@ describe("app records on disk", () => {
     }
     expect((await readAppRecord("contacts", { apps }))?.running).toBeNull();
     expect((await discover("contacts", { apps })).state).toBe("stopped");
+  });
+
+  it("persists optional args in serveApp and preserves them on markStopped", async () => {
+    const registry = demoRegistry(lib);
+    const state = path.join(dir, "state");
+    const running = await serveApp({
+      registry,
+      kind: "service",
+      data: path.join(dir, "data"),
+      state,
+      apps,
+      executable: process.execPath,
+      args: [path.join(dir, "dist", "bin.js"), "serve"],
+    });
+    try {
+      const liveRecord = await readAppRecord("contacts", { apps });
+      expect(liveRecord?.executable).toBe(process.execPath);
+      expect(liveRecord?.args).toEqual([path.join(dir, "dist", "bin.js"), "serve"]);
+    } finally {
+      await running.stop();
+    }
+    const stoppedRecord = await readAppRecord("contacts", { apps });
+    expect(stoppedRecord?.running).toBeNull();
+    expect(stoppedRecord?.args).toEqual([path.join(dir, "dist", "bin.js"), "serve"]);
   });
 
   it("leaves a record of another process alone on markStopped", async () => {

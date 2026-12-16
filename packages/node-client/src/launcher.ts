@@ -208,9 +208,19 @@ export function newestCopy(copies: ServiceCopy[]): ServiceCopy | null {
   return [...copies].sort((a, b) => compareVersions(b.version, a.version) || rank[a.source] - rank[b.source])[0] ?? null;
 }
 
+const BARE_RUNTIMES = new Set(["node", "dotnet", "python", "python3", "pwsh", "powershell", "cmd", "sh", "bash"]);
+
+function isBareRuntimeExecutable(executable: string): boolean {
+  const base = executable.replace(/^.*[\\/]/, "").toLowerCase();
+  const name = base.endsWith(".exe") ? base.slice(0, -4) : base;
+  return BARE_RUNTIMES.has(name);
+}
+
 /**
  * The program that wrote the app record. When a service.json of that app and version is beside it and names it as its
- * command, its args are used too (a runtime that starts a script, as Memex.User's copy). Otherwise it starts without args.
+ * command, its args are used. Otherwise, when record.args is present and non-empty, those args are used. When neither
+ * supplies arguments, bare language runtimes (node, dotnet, python, python3, pwsh, powershell, cmd, sh, bash) are left
+ * out so the launcher never starts an interactive runtime REPL without a script.
  */
 export async function recordCopy(record: AppRecord | null): Promise<ServiceCopy | null> {
   if (!record || !isVersion(record.version)) return null;
@@ -227,8 +237,13 @@ export async function recordCopy(record: AppRecord | null): Promise<ServiceCopy 
   if (manifest) {
     const copy = await readCopy(record.app, record.version, folder);
     if (!copy || path.resolve(copy.command) !== path.resolve(record.executable)) return null;
+    if (copy.args.length === 0 && isBareRuntimeExecutable(record.executable)) return null;
     return { ...copy, source: "record" };
   }
+  if (Array.isArray(record.args) && record.args.length > 0) {
+    return { app: record.app, version: record.version, command: record.executable, args: [...record.args], source: "record" };
+  }
+  if (isBareRuntimeExecutable(record.executable)) return null;
   return { app: record.app, version: record.version, command: record.executable, args: [], source: "record" };
 }
 

@@ -35,6 +35,7 @@ export const appRecordSchema = z
     kind: z.enum(["app", "service", "tool"]),
     version: z.string().min(1),
     executable: z.string().min(1),
+    args: z.array(z.string()).optional(),
     mcp: z.object({ command: z.string().min(1), args: z.array(z.string()) }).strict().optional(),
     running: running.nullable(),
   })

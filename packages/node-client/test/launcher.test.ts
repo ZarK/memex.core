@@ -145,6 +145,86 @@ describe("services folder", () => {
     fs.writeFileSync(other, "");
     expect(await recordCopy(record(other))).toBeNull();
   });
+
+  it("uses record.args when no service.json sits beside executable, and rejects bare language runtimes without args", async () => {
+    const binDir = path.join(root, "runtimes");
+    fs.mkdirSync(binDir, { recursive: true });
+    const makeRecord = (executable: string, args?: string[]) =>
+      ({
+        format: "memex.app/1",
+        app: "user",
+        name: "Memex User",
+        kind: "service",
+        version: "0.4.0",
+        executable,
+        ...(args !== undefined ? { args } : {}),
+        running: null,
+      }) as AppRecord;
+
+    // A bare runtime WITH record.args returns a launchable record copy.
+    const nodeBin = path.join(binDir, "node.exe");
+    fs.writeFileSync(nodeBin, "");
+    expect(await recordCopy(makeRecord(nodeBin, [fake, "serve"]))).toEqual({
+      app: "user",
+      version: "0.4.0",
+      command: nodeBin,
+      args: [fake, "serve"],
+      source: "record",
+    });
+
+    // Prefer sibling service.json args over record.args when packaged.
+    const pkgDir = path.join(root, "packaged");
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const packagedNode = path.join(pkgDir, "node.exe");
+    fs.writeFileSync(packagedNode, "");
+    fs.writeFileSync(
+      path.join(pkgDir, "service.json"),
+      JSON.stringify({ format: "memex.service/1", app: "user", version: "0.4.0", command: "node.exe", args: ["app/bin.js", "serve"] }),
+    );
+    expect(await recordCopy(makeRecord(packagedNode, ["override.js"]))).toEqual({
+      app: "user",
+      version: "0.4.0",
+      command: packagedNode,
+      args: ["app/bin.js", "serve"],
+      source: "record",
+    });
+
+    // Negative: bare language runtimes with neither service.json nor non-empty record.args return null.
+    for (const runtimeName of [
+      "node",
+      "node.exe",
+      "NODE.EXE",
+      "dotnet",
+      "dotnet.exe",
+      "python",
+      "python.exe",
+      "python3",
+      "pwsh",
+      "pwsh.exe",
+      "powershell",
+      "powershell.exe",
+      "cmd",
+      "cmd.exe",
+      "sh",
+      "bash",
+    ]) {
+      const runtimePath = path.join(binDir, runtimeName);
+      fs.writeFileSync(runtimePath, "");
+      expect(await recordCopy(makeRecord(runtimePath)), `${runtimeName} without args`).toBeNull();
+      expect(await recordCopy(makeRecord(runtimePath, [])), `${runtimeName} with empty args`).toBeNull();
+    }
+
+    // Negative: packaged service.json on a bare runtime with empty args also returns null.
+    const emptyPkgDir = path.join(root, "packaged-empty");
+    fs.mkdirSync(emptyPkgDir, { recursive: true });
+    const emptyPkgNode = path.join(emptyPkgDir, "node");
+    fs.writeFileSync(emptyPkgNode, "");
+    fs.writeFileSync(
+      path.join(emptyPkgDir, "service.json"),
+      JSON.stringify({ format: "memex.service/1", app: "user", version: "0.4.0", command: "node", args: [] }),
+    );
+    expect(await recordCopy(makeRecord(emptyPkgNode))).toBeNull();
+  });
 });
 
 describe("launch lock", () => {
@@ -278,5 +358,41 @@ describe("ensureService", () => {
   it("fails when the copy does not start", async () => {
     const broken: ServiceCopy = { app: "node", version: "3.0.0", command: process.execPath, args: ["-e", "process.exit(3)"], source: "given" };
     await expect(ensureService("node", { ...options([broken]), timeoutMs: 3000 })).rejects.toThrow(/exit code 3/);
+  });
+
+  it("launches a script-backed service via record.args and refuses a bare runtime record without args", async () => {
+    const appsDir = path.join(root, "apps");
+    fs.mkdirSync(appsDir, { recursive: true });
+
+    // Negative: app record pointing to bare node without args is skipped (never stalls spawning an idle REPL).
+    const bareRecord: AppRecord = {
+      format: "memex.app/1",
+      app: "node",
+      name: "Memex Node",
+      kind: "service",
+      version: "1.2.0",
+      executable: process.execPath,
+      running: null,
+    };
+    fs.writeFileSync(path.join(appsDir, "node.json"), JSON.stringify(bareRecord));
+    await expect(ensureService("node", { ...options([]), timeoutMs: 2000 })).rejects.toThrow(/node is not installed/);
+
+    // Positive: app record with args launches the script-backed service directly.
+    const scriptRecord: AppRecord = {
+      ...bareRecord,
+      args: [fake, "--version", "1.2.0"],
+    };
+    fs.writeFileSync(path.join(appsDir, "node.json"), JSON.stringify(scriptRecord));
+    const launched = await ensureService("node", options([]));
+    expect(launched.action).toBe("started");
+    expect(launched.started).toEqual({
+      app: "node",
+      version: "1.2.0",
+      command: process.execPath,
+      args: [fake, "--version", "1.2.0"],
+      source: "record",
+    });
+    started.push(launched.record.running!.pid);
+    expect(launched.record.version).toBe("1.2.0");
   });
 });

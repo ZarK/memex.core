@@ -13,6 +13,7 @@ export {
   isVersion,
   newestCopy,
   probe,
+  recordCopy,
   servicesFolder,
   withLaunchLock,
 } from "./launcher.js";

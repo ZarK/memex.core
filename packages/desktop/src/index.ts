@@ -9,18 +9,43 @@ export type { ShellPaths } from "./home.js";
 export { assertOutsideInstall, isInsideDirectory, packagedInstallDirectory } from "./home.js";
 export { cookieName, isLaunchToken, isRemoteToken, remoteTokenCookieDetails, tokenCookieDetails } from "./cookie.js";
 export {
+  DATA_FOLDER_PREFIX,
   READY_PREFIX,
   createReadyLineReader,
+  formatDataFolderLine,
   formatReadyLine,
   isAllowedAppUrl,
   isAllowedExternalUrl,
   isAllowedRemoteAppUrl,
+  parseDataFolderLine,
   parseReadyLine,
   parseRemoteGatewayUrl,
+  validateFolderPath,
 } from "./ready-line.js";
-export type { ParsedRemoteGatewayUrl, ReadyAnnouncement, ReadyLineReader } from "./ready-line.js";
-export { ABOUT_URL, CRASH_URL, RECONNECT_RETRY_MS, RECONNECT_URL, SHELL_SCHEME, aboutPageHtml, crashPageHtml, parseNotices, reconnectPageHtml } from "./pages.js";
-export type { AboutInfo, CrashInfo, NoticeComponent, NoticesFile, ReconnectInfo } from "./pages.js";
+export type { DataFolderProblem, DataFolderProblemCode, ParsedRemoteGatewayUrl, ReadyAnnouncement, ReadyLineReader } from "./ready-line.js";
+export {
+  ABOUT_URL,
+  CRASH_URL,
+  MISSING_FOLDER_URL,
+  RECONNECT_RETRY_MS,
+  RECONNECT_URL,
+  SHELL_SCHEME,
+  aboutPageHtml,
+  crashPageHtml,
+  missingFolderPageHtml,
+  parseNotices,
+  reconnectPageHtml,
+} from "./pages.js";
+export type { AboutInfo, CrashInfo, MissingFolderInfo, NoticeComponent, NoticesFile, ReconnectInfo } from "./pages.js";
+export {
+  MISSING_FOLDER_CHOOSE_CHANNEL,
+  MISSING_FOLDER_RESET_CHANNEL,
+  MISSING_FOLDER_TRY_AGAIN_CHANNEL,
+  handleChooseDataFolder,
+  handleMissingFolderTryAgain,
+  handleResetDataFolder,
+} from "./missing-folder.js";
+export type { MissingFolderActionResult, MissingFolderContext, MissingFolderRequest } from "./missing-folder.js";
 export {
   DEFAULT_REMOTE_TIMEOUT_MS,
   REMOTE_CONNECTION_FORMAT,

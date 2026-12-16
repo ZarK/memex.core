@@ -1,23 +1,34 @@
 import { X509Certificate } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrowserWindow, Menu, app, dialog, ipcMain, protocol, safeStorage, session, shell, type MenuItemConstructorOptions } from "electron";
-import { currentMemexPaths, electronPaths, isAppId, markCacheFolder } from "@tjalve/memex-storage";
+import { currentMemexPaths, electronPaths, isAppId, locationsFilePath, markCacheFolder, memexPaths, setAppLocations } from "@tjalve/memex-storage";
 import { desktopProgram } from "./cli-shim.js";
 import { checkSafeStorage, cookieKeyFailureNeedsNewProcess, remoteTokenCookieDetails, setTokenCookie, tokenCookieDetails } from "./cookie.js";
 import { FOLDER_PICKER_CHANNEL, handlePickFolderRequest } from "./folder-picker.js";
 import { assertOutsideInstall, packagedInstallDirectory, type ShellPaths } from "./home.js";
 import { createMdnsBrowser, type MdnsBrowser, type MdnsBrowserOptions } from "./mdns.js";
 import {
+  MISSING_FOLDER_CHOOSE_CHANNEL,
+  MISSING_FOLDER_RESET_CHANNEL,
+  MISSING_FOLDER_TRY_AGAIN_CHANNEL,
+  handleChooseDataFolder,
+  handleMissingFolderTryAgain,
+  handleResetDataFolder,
+} from "./missing-folder.js";
+import {
   ABOUT_URL,
   CRASH_URL,
+  MISSING_FOLDER_URL,
   RECONNECT_URL,
   SHELL_CSP,
   SHELL_SCHEME,
   STARTING_URL,
   aboutPageHtml,
   crashPageHtml,
+  missingFolderPageHtml,
   parseNotices,
   reconnectPageHtml,
   startingPageHtml,
@@ -25,7 +36,7 @@ import {
   type NoticesFile,
   type ReconnectInfo,
 } from "./pages.js";
-import { isAllowedAppUrl, isAllowedExternalUrl, isAllowedRemoteAppUrl, parseRemoteGatewayUrl, type ReadyAnnouncement } from "./ready-line.js";
+import { isAllowedAppUrl, isAllowedExternalUrl, isAllowedRemoteAppUrl, parseRemoteGatewayUrl, type DataFolderProblem, type ReadyAnnouncement } from "./ready-line.js";
 import {
   RemoteConnectionController,
   probeRemoteGateway,
@@ -61,6 +72,7 @@ export type ShellEvent =
   | { type: "window-shown"; window: BrowserWindow }
   | { type: "server-exit"; code: number | null; expected: boolean }
   | { type: "crash-screen"; reason: string; code: number | null | undefined; window: BrowserWindow }
+  | { type: "missing-folder-screen"; problem: DataFolderProblem; window: BrowserWindow }
   | { type: "about-shown"; window: BrowserWindow; components: number }
   | { type: "navigation-refused"; url: string; external: boolean }
   | { type: "window-open-refused"; url: string; external: boolean }
@@ -244,6 +256,7 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
     let outcome: SmokeOutcome | null = null;
     if (event.type === "page-loaded" && isAllowedCurrentAppUrl(event.url)) outcome = pageOutcome(event.status);
     else if (event.type === "crash-screen") outcome = { ok: false, reason: event.reason };
+    else if (event.type === "missing-folder-screen") outcome = { ok: false, reason: `Data folder ${event.problem.code}: ${event.problem.folder}` };
     else if (event.type === "single-instance-refused") outcome = { ok: false, reason: "Another instance of the app runs." };
     if (!outcome) return;
     const win = "window" in event ? event.window : null;
@@ -285,6 +298,7 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
   let mode: ConnectionMode = "local";
   let activeRemote: RemoteGatewayConfig | null = null;
   let crashHtml = "";
+  let missingFolderHtml = "";
   let reconnectHtml = "";
   let aboutHtml = "";
   let shuttingDown = false;
@@ -417,7 +431,7 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
       mainWindow = createMainWindow();
       if (mode === "remote" && activeRemote) void mainWindow.loadURL(activeRemote.url);
       else if (port !== null && server && !server.exited) void loadApp();
-      else void mainWindow.loadURL(crashHtml ? CRASH_URL : reconnectHtml ? RECONNECT_URL : STARTING_URL);
+      else void mainWindow.loadURL(missingFolderHtml ? MISSING_FOLDER_URL : crashHtml ? CRASH_URL : reconnectHtml ? RECONNECT_URL : STARTING_URL);
     } else focus();
   });
 
@@ -493,6 +507,7 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
 
   async function showCrash(reason: string, code: number | null | undefined, output: string[]): Promise<void> {
     port = null;
+    missingFolderHtml = "";
     crashHtml = crashPageHtml({ productName, reason, code, output, logFile });
     log(`Crash screen: ${reason}${code === undefined || code === null ? "" : ` (exit code ${code})`}`);
     if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
@@ -500,6 +515,26 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
     await win.loadURL(CRASH_URL).catch((error: unknown) => log(`The crash screen did not load: ${String(error)}`));
     if (!win.isVisible()) win.show();
     emit({ type: "crash-screen", reason, code, window: win });
+  }
+
+  async function showMissingFolder(problem: DataFolderProblem): Promise<void> {
+    port = null;
+    crashHtml = "";
+    const defaultFolder = isAppId(options.app)
+      ? memexPaths({
+          app: options.app,
+          platform: process.platform,
+          env: process.env.MEMEX_HOME ? { MEMEX_HOME: process.env.MEMEX_HOME } : {},
+          home: os.homedir(),
+        }).data
+      : undefined;
+    missingFolderHtml = missingFolderPageHtml({ productName, code: problem.code, folder: problem.folder, defaultFolder });
+    log(`Missing-folder recovery screen (${problem.code}): ${problem.folder}`);
+    if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
+    const win = mainWindow;
+    await win.loadURL(MISSING_FOLDER_URL).catch((error: unknown) => log(`The missing-folder screen did not load: ${String(error)}`));
+    if (!win.isVisible()) win.show();
+    emit({ type: "missing-folder-screen", problem, window: win });
   }
 
   async function loadApp(): Promise<void> {
@@ -564,6 +599,10 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
       ready = await running.ready;
     } catch (error) {
       if (shuttingDown || server !== running) return;
+      if (running.dataFolderProblem) {
+        await showMissingFolder(running.dataFolderProblem);
+        return;
+      }
       await showCrash(error instanceof Error ? error.message : String(error), undefined, running.tail());
       return;
     }
@@ -619,6 +658,7 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
       server = null;
       port = null;
       crashHtml = "";
+      missingFolderHtml = "";
       reconnectHtml = "";
       if (previous && !previous.exited) {
         log("Stopping the server for a restart.");
@@ -835,13 +875,15 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
       const html =
         pathname === "/crash"
           ? crashHtml
-          : pathname === "/reconnect"
-            ? reconnectHtml
-            : pathname === "/about"
-              ? aboutHtml
-              : pathname === "/starting"
-                ? startingPageHtml(productName)
-                : "";
+          : pathname === "/missing-folder"
+            ? missingFolderHtml
+            : pathname === "/reconnect"
+              ? reconnectHtml
+              : pathname === "/about"
+                ? aboutHtml
+                : pathname === "/starting"
+                  ? startingPageHtml(productName)
+                  : "";
       if (!html) return new Response("Not found", { status: 404 });
       return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": SHELL_CSP } });
     });
@@ -879,6 +921,35 @@ export function startDesktopApp(options: DesktopAppOptions): DesktopShell | null
       void remoteController.useLocalLibrary();
       return true;
     });
+    const missingFolderContext = () => ({
+      app: options.app,
+      productName,
+      window: mainWindow,
+      windowDestroyed: mainWindow ? mainWindow.isDestroyed() : true,
+      windowWebContents: mainWindow?.webContents ?? null,
+      installDirectory: packagedInstallDirectory({ packaged, exePath: app.getPath("exe") }),
+      showOpenDialog: (win: BrowserWindow, dialogOptions: { title?: string; properties: ["openDirectory", "createDirectory"] }) =>
+        dialog.showOpenDialog(win, dialogOptions),
+      setAppDataFolder: async (appId: Parameters<typeof setAppLocations>[1], folder: string) => {
+        const file = locationsFilePath({ platform: process.platform, env: process.env, home: os.homedir() });
+        await setAppLocations(file, appId, { data: folder });
+        if (!options.paths) paths = resolvePaths(options);
+      },
+      clearAppDataFolder: async (appId: Parameters<typeof setAppLocations>[1]) => {
+        const file = locationsFilePath({ platform: process.platform, env: process.env, home: os.homedir() });
+        await setAppLocations(file, appId, { data: null });
+        if (!options.paths) paths = resolvePaths(options);
+      },
+      restart,
+    });
+    const recoveryRequest = (event: Electron.IpcMainInvokeEvent) => ({
+      sender: event.sender,
+      senderFrameUrl: event.senderFrame?.url,
+      isMainFrame: event.senderFrame ? event.senderFrame.parent === null : false,
+    });
+    ipcMain.handle(MISSING_FOLDER_TRY_AGAIN_CHANNEL, (event) => handleMissingFolderTryAgain(missingFolderContext(), recoveryRequest(event)));
+    ipcMain.handle(MISSING_FOLDER_CHOOSE_CHANNEL, (event) => handleChooseDataFolder(missingFolderContext(), recoveryRequest(event)));
+    ipcMain.handle(MISSING_FOLDER_RESET_CHANNEL, (event) => handleResetDataFolder(missingFolderContext(), recoveryRequest(event)));
     ipcMain.handle(FOLDER_PICKER_CHANNEL, async (event, rawOptions?: { title?: unknown }) => {
       const chosen = await handlePickFolderRequest(
         {

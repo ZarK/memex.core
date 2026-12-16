@@ -1,12 +1,17 @@
 import { readFileSync } from "node:fs";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   APP_IDS,
+  DataFolderError,
   MemexPathsError,
   appHomeVariable,
   dataSource,
   isAppId,
+  openDataFolder,
   packsSource,
   describeLocation,
   electronPaths,
@@ -15,6 +20,7 @@ import {
   memexPaths,
   retiredVariables,
   syncWarnings,
+  type DataSource,
   type FolderSize,
   type LocationDescription,
   type LocationsFile,
@@ -154,6 +160,57 @@ describe("locationWarningText fixtures", () => {
   }>("warning-text.json");
   for (const c of cases) {
     it(c.name, () => expect(locationWarningText(c)).toBe(c.expected));
+  }
+});
+
+interface OpenDataFolderCase {
+  name: string;
+  app: string;
+  source: DataSource;
+  initial: "missing" | "directory" | "file";
+  legacyDataFolders?: boolean;
+  expected?: { created: boolean; exists: boolean };
+  error?: "missing" | "not-a-folder";
+}
+
+describe("openDataFolder fixtures", () => {
+  const { cases } = load<{ cases: OpenDataFolderCase[] }>("open-data-folder.json");
+  for (const c of cases) {
+    it(c.name, async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "memex-open-data-fixture-"));
+      try {
+        const data = path.join(root, "Memex", "Photos");
+        const state = path.join(root, "State");
+        if (c.initial === "directory") {
+          await fs.mkdir(data, { recursive: true });
+        } else if (c.initial === "file") {
+          await fs.mkdir(path.dirname(data), { recursive: true });
+          await fs.writeFile(data, "not a directory");
+        }
+        const legacyFile = path.join(state, "data-folders.json");
+        if (c.legacyDataFolders) {
+          await fs.mkdir(state, { recursive: true });
+          await fs.writeFile(legacyFile, JSON.stringify({ format: "memex.data-folders/1", folders: [path.resolve(data)] }) + "\n");
+        }
+        if (c.error !== undefined) {
+          const caught = await openDataFolder({ app: c.app, data, source: c.source, state }).catch((e: unknown) => e);
+          expect(caught).toBeInstanceOf(DataFolderError);
+          expect((caught as DataFolderError).code).toBe(c.error);
+          if (c.initial === "missing") {
+            await expect(fs.stat(data)).rejects.toMatchObject({ code: "ENOENT" });
+          }
+        } else {
+          const result = await openDataFolder({ app: c.app, data, source: c.source, state });
+          expect(result).toEqual({ created: c.expected!.created });
+          expect((await fs.stat(data)).isDirectory()).toBe(c.expected!.exists);
+        }
+        if (!c.legacyDataFolders) {
+          await expect(fs.stat(legacyFile)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    });
   }
 });
 
