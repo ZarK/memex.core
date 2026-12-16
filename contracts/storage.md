@@ -179,13 +179,13 @@ When `data`, `cache`, `logs`, `state`, `packs`, or `apps` is not a `local` folde
 
 ## Missing data folder
 
-A missing data folder stops the app with a clear error. The app does not make an empty folder in its place: the drive may be disconnected or the folder moved, and an empty folder would split the user's data.
+A missing custom data folder stops the app with a clear error. The app does not make an empty folder in its place: the drive may be disconnected or the folder moved, and an empty folder would split the user's data.
 
-- The app makes the data folder only when its source is `default` or `memex-home` and this computer has not used that folder before.
-- The app records the data folders it has used in `<state>/data-folders.json` (`{ "format": "memex.data-folders/1", "folders": [...] }`). `state` is machine-local, so the record stays when the data folder is missing.
-- A file in place of the folder is an error too.
+- When the source is `default` or `memex-home` and the folder does not exist, the app creates it cleanly. Deleting `~/Memex/<App>` always lets the user start fresh.
+- When the source is `locations`, `flag`, or `variable` and the folder does not exist, the app stops with `DataFolderError` (`missing`) and does not make an empty folder.
+- A file in place of the folder is an error (`not-a-folder`) for every source.
 
-`openDataFolder({ app, data, source, state })` implements this. It throws `DataFolderError` with `code` `missing` or `not-a-folder`. The message names the folder, says where the choice came from (a flag, the variable, `MEMEX_HOME`, `locations.json`, or an earlier run), and says what to do.
+`openDataFolder({ app, data, source, state })` implements this without reading or writing `<state>/data-folders.json`. It throws `DataFolderError` with `code` `missing` or `not-a-folder`. The message names the folder, says where the choice came from (a flag, the variable, or `locations.json`), and says what to do. Fixture: `open-data-folder.json`.
 
 ## One instance per app and data folder
 

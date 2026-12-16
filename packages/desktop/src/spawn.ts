@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { utilityProcess } from "electron";
 import { isLaunchToken } from "./cookie.js";
-import { createLineSplitter, createReadyLineReader, keepLine, type ReadyAnnouncement } from "./ready-line.js";
+import { createLineSplitter, createReadyLineReader, keepLine, parseDataFolderLine, type DataFolderProblem, type ReadyAnnouncement } from "./ready-line.js";
 import { DESKTOP_ENV } from "./server.js";
 
 /** A server in JavaScript, run in an Electron utility process with Electron's own Node.js. */
@@ -51,6 +51,8 @@ export interface RunningServer {
   onExit(listener: (code: number | null) => void): void;
   /** The last lines the server wrote on both streams. */
   tail(): string[];
+  /** Structured missing/not-a-folder data-folder problem emitted by the server before exit, if any. */
+  readonly dataFolderProblem: DataFolderProblem | null;
   /** Asks the server to stop, and kills it after graceMs. Resolves when it has exited. */
   stop(graceMs?: number): Promise<void>;
   readonly exited: boolean;
@@ -140,18 +142,48 @@ export function startServer(spec: ServerSpec, options: StartServerOptions): Runn
   const listeners: Array<(code: number | null) => void> = [];
   let exited = false;
   let exitCode: number | null = null;
+  let dataFolderProblem: DataFolderProblem | null = null;
   let resolveExit: () => void = () => {};
   const exitPromise = new Promise<void>((resolve) => {
     resolveExit = resolve;
   });
 
-  const reader = createReadyLineReader(options.app, (line) => {
+  const inspectLine = (stream: "stdout" | "stderr", line: string) => {
+    const problem = parseDataFolderLine(line);
+    if (problem) dataFolderProblem = problem;
     keepLine(kept, line);
-    options.onOutput?.("stdout", line);
+    options.onOutput?.(stream, line);
+  };
+
+  const reader = createReadyLineReader(options.app, (line) => {
+    inspectLine("stdout", line);
   });
   const stderrLines = createLineSplitter((line) => {
-    keepLine(kept, line);
-    options.onOutput?.("stderr", line);
+    inspectLine("stderr", line);
+  });
+
+  const waitStreamEnd = (stream: NodeJS.ReadableStream | null, onEnd: () => void): Promise<void> => {
+    if (!stream || (stream as { readableEnded?: boolean }).readableEnded === true) {
+      onEnd();
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        onEnd();
+        resolve();
+      };
+      stream.once("end", done);
+      stream.once("close", done);
+    });
+  };
+  const stdoutDone = waitStreamEnd(proc.stdout, () => {
+    reader.flush();
+  });
+  const stderrDone = waitStreamEnd(proc.stderr, () => {
+    stderrLines.flush();
   });
 
   const ready = new Promise<ServerReady>((resolve, reject) => {
@@ -191,9 +223,25 @@ export function startServer(spec: ServerSpec, options: StartServerOptions): Runn
     proc.onExit((code) => {
       exited = true;
       exitCode = code;
-      fail(new Error(`The server exited before it was ready (exit code ${code ?? "unknown"}).`));
-      for (const listener of listeners.splice(0)) listener(code);
-      resolveExit();
+      // Wait briefly for stdout/stderr pipes to flush a final MEMEX_DATA_FOLDER line before rejecting ready.
+      const finishExit = () => {
+        reader.flush();
+        stderrLines.flush();
+        fail(new Error(`The server exited before it was ready (exit code ${code ?? "unknown"}).`));
+        for (const listener of listeners.splice(0)) listener(code);
+        resolveExit();
+      };
+      let flushTimer: ReturnType<typeof setTimeout> | undefined;
+      void Promise.race([
+        Promise.all([stdoutDone, stderrDone]),
+        new Promise<void>((resolve) => {
+          flushTimer = setTimeout(resolve, 150);
+          flushTimer.unref?.();
+        }),
+      ]).then(() => {
+        if (flushTimer !== undefined) clearTimeout(flushTimer);
+        finishExit();
+      });
     });
   });
   ready.catch(() => {});
@@ -208,6 +256,9 @@ export function startServer(spec: ServerSpec, options: StartServerOptions): Runn
       else listeners.push(listener);
     },
     tail: () => [...kept],
+    get dataFolderProblem() {
+      return dataFolderProblem;
+    },
     get exited() {
       return exited;
     },

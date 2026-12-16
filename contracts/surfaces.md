@@ -138,6 +138,7 @@ Each app and service writes one app record: `<apps>/<app>.json`. `<apps>` is the
 | `kind` | `app` (a desktop app), `service` (Memex.Node, Memex.User), or `tool` (a headless product, for example Contacts). |
 | `version` | The version of the copy that wrote the record. |
 | `executable` | The program that starts this app. The [service launcher](#service-launcher) uses it. |
+| `args` | Optional list of arguments passed to `executable` when the service launcher starts this copy directly (for example, a script-backed Node.js service). |
 | `mcp` | The command that starts the stdio MCP server. |
 | `running` | `null` when the app is stopped. Otherwise `pid`, `startedAt`, and one endpoint: `url` and `tokenFile` for HTTP, or `socket` for Memex.Node: the named pipe (Windows, a new random name at each start) or the Unix socket ([node-api.md](node-api.md#transport)). |
 
@@ -175,7 +176,7 @@ Each installed copy of a service has its own folder in the `services` folder:
 - `version` is a semantic version and is the same as the folder name. `app` is the same as the parent folder name.
 - `command` is a path inside the version folder. `args` is optional.
 - A folder that breaks one of these rules, a link (for the folder or the command), or a missing command is left out. The launcher does not follow links.
-- The program that wrote the app record (`executable` with `version`) is a copy too, and so is a copy that an app passes to the launcher. When a `service.json` is beside that program, it must name the same app, the same version, and that program as `command`, and its `args` are used; otherwise the record's copy is left out. Without a `service.json` the program starts without arguments.
+- The program that wrote the app record (`executable` with `version`) is a copy too, and so is a copy that an app passes to the launcher. When a `service.json` is beside that program, it must name the same app, the same version, and that program as `command`, and its `args` are used; otherwise the record's copy is left out. Without a `service.json`, the launcher uses `record.args` when present and non-empty. When neither `service.json` nor `record.args` supplies arguments, a bare language runtime (`node`, `dotnet`, `python`, `python3`, `pwsh`, `powershell`, `cmd`, `sh`, or `bash`, case-insensitive, with or without `.exe`) is left out so the launcher never starts an interactive runtime REPL; other standalone programs start without arguments.
 
 ### Installers
 

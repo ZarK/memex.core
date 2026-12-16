@@ -1,9 +1,13 @@
+import type { DataFolderProblemCode } from "./ready-line.js";
+
 /**
- * The shell's own pages: the crash screen and About. They are served from memory on the memex-shell: scheme with a
- * strict content security policy, so they load nothing from outside and run only their own inline script.
+ * The shell's own pages: the crash screen, missing-folder recovery, reconnect diagnostics, and About. They are served
+ * from memory on the memex-shell: scheme with a strict content security policy, so they load nothing from outside and
+ * run only their own inline script.
  */
 export const SHELL_SCHEME = "memex-shell";
 export const CRASH_URL = `${SHELL_SCHEME}://app/crash`;
+export const MISSING_FOLDER_URL = `${SHELL_SCHEME}://app/missing-folder`;
 export const RECONNECT_URL = `${SHELL_SCHEME}://app/reconnect`;
 export const ABOUT_URL = `${SHELL_SCHEME}://app/about`;
 export const RECONNECT_RETRY_MS = 10_000;
@@ -19,8 +23,8 @@ export function escapeHtml(value: unknown): string {
 }
 
 const STYLE = `
-:root { color-scheme: light dark; --bg: #f6f3ec; --fg: #1d1b18; --muted: #5d5850; --line: #d9d2c3; --accent: #2f5d50; --panel: #fffdf8; }
-@media (prefers-color-scheme: dark) { :root { --bg: #181715; --fg: #ece8df; --muted: #a59e92; --line: #38342e; --accent: #8cc4b0; --panel: #22201d; } }
+:root { color-scheme: light dark; --bg: #f6f3ec; --fg: #1d1b18; --muted: #5d5850; --line: #d9d2c3; --accent: #2f5d50; --accent-hover: #254b40; --panel: #fffdf8; --danger: #9a2c24; }
+@media (prefers-color-scheme: dark) { :root { --bg: #181715; --fg: #ece8df; --muted: #a59e92; --line: #38342e; --accent: #8cc4b0; --accent-hover: #a2d4c2; --panel: #22201d; --danger: #f08b82; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
 main { max-width: 760px; margin: 0 auto; padding: 40px 24px; }
@@ -28,16 +32,23 @@ h1 { font-size: 22px; margin: 0 0 8px; }
 h2 { font-size: 16px; margin: 28px 0 8px; }
 p { margin: 0 0 12px; }
 .muted { color: var(--muted); }
+.status { color: var(--danger); min-height: 1.5em; margin: 12px 0 0; }
+.status:empty { display: none; }
 pre { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px; overflow: auto; max-height: 320px; font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
 .actions { display: flex; gap: 12px; margin-top: 20px; flex-wrap: wrap; }
-button { font: inherit; padding: 8px 16px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); cursor: pointer; }
+button { font: inherit; padding: 8px 16px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); cursor: pointer; transition: background-color 150ms ease, border-color 150ms ease; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:active:not(:disabled) { transform: translateY(1px); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:disabled { opacity: 0.6; cursor: wait; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 ul { padding: 0; list-style: none; margin: 0; }
 li { border-top: 1px solid var(--line); padding: 8px 0; }
 li .name { font-weight: 600; }
-dl.details { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; margin: 16px 0; }
+dl.details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; margin: 16px 0; }
 dl.details dt { color: var(--muted); font-weight: 600; }
-dl.details dd { margin: 0; word-break: break-word; }
+dl.details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .code { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 a { color: var(--accent); }
 `;
@@ -85,6 +96,73 @@ ${info.logFile ? `<p class="muted">Log file: ${escapeHtml(info.logFile)}</p>` : 
 document.getElementById('restart').addEventListener('click', () => window.memexShell.restart());
 document.getElementById('quit').addEventListener('click', () => window.memexShell.quit());`;
   return page(`${info.productName} stopped working`, body, script);
+}
+
+export interface MissingFolderInfo {
+  productName: string;
+  /** Whether the custom folder is missing or occupied by a regular file. */
+  code: DataFolderProblemCode;
+  /** The unavailable custom data folder path. */
+  folder: string;
+  /** Optional default folder path shown so the user knows where "Start fresh in default folder" stores data. */
+  defaultFolder?: string;
+}
+
+/**
+ * Plain-language recovery screen shown when a custom data folder is unavailable (for example, an unplugged drive)
+ * or replaced by a file. Never shows raw exit codes or crash dumps.
+ */
+export function missingFolderPageHtml(info: MissingFolderInfo): string {
+  const heading =
+    info.code === "not-a-folder"
+      ? `${info.productName} cannot open its data folder`
+      : `${info.productName} cannot find its data folder`;
+  const summary =
+    info.code === "not-a-folder"
+      ? `A file exists where the chosen data folder should be. Move or rename that file and try again, or choose another folder.`
+      : `The chosen data folder is not available right now. If it is on an external drive, connect the drive and try again.`;
+  const reassurance =
+    info.code === "not-a-folder"
+      ? `You can also start fresh in the default folder.`
+      : `${info.productName} will not create an empty folder in its place. Your data stays intact.`;
+  const detailsRows = [
+    `<dt>Selected folder</dt><dd class="code">${escapeHtml(info.folder)}</dd>`,
+    ...(info.defaultFolder ? [`<dt>Default folder</dt><dd class="code">${escapeHtml(info.defaultFolder)}</dd>`] : []),
+  ].join("");
+  const body = `
+<h1>${escapeHtml(heading)}</h1>
+<p>${escapeHtml(summary)}</p>
+<p class="muted">${escapeHtml(reassurance)}</p>
+<dl class="details">${detailsRows}</dl>
+<p id="status" class="status" role="alert" aria-live="polite" data-fallback="That action did not finish."></p>
+<div class="actions">
+  <button class="primary" id="try-again" autofocus>Try again</button>
+  <button id="choose-folder">Choose another folder…</button>
+  <button id="start-fresh">Start fresh in default folder</button>
+</div>`;
+  const script = [
+    "const ids = ['try-again', 'choose-folder', 'start-fresh'];",
+    "const status = document.getElementById('status');",
+    "const lock = (v) => { for (const id of ids) { const b = document.getElementById(id); if (b) b.disabled = v; } };",
+    "const run = async (fn) => {",
+    "  if (status) status.textContent = '';",
+    "  lock(true);",
+    "  try {",
+    "    const r = await fn();",
+    "    if (r && r.ok === false) {",
+    "      if (!r.canceled && status) status.textContent = r.message || status.dataset.fallback || '';",
+    "      lock(false);",
+    "    }",
+    "  } catch (e) {",
+    "    if (status) status.textContent = (e && e.message) ? String(e.message) : (status.dataset.fallback || '');",
+    "    lock(false);",
+    "  }",
+    "};",
+    "document.getElementById('try-again').addEventListener('click', () => void run(() => window.memexShell.tryAgain()));",
+    "document.getElementById('choose-folder').addEventListener('click', () => void run(() => window.memexShell.chooseDataFolder()));",
+    "document.getElementById('start-fresh').addEventListener('click', () => void run(() => window.memexShell.resetDataFolder()));",
+  ].join("\n");
+  return page(heading, body, script);
 }
 
 export interface ReconnectInfo {

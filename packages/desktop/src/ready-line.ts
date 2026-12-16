@@ -8,6 +8,24 @@
  */
 export const READY_PREFIX = "MEMEX_READY ";
 
+/**
+ * Structured data-folder startup problem emitted by a local server before exit when a custom data folder is
+ * unavailable or occupied by a regular file:
+ *
+ *   MEMEX_DATA_FOLDER {"code":"missing","folder":"/mnt/external/Memex/Photos"}
+ */
+export const DATA_FOLDER_PREFIX = "MEMEX_DATA_FOLDER ";
+
+export type DataFolderProblemCode = "missing" | "not-a-folder";
+
+export interface DataFolderProblem {
+  code: DataFolderProblemCode;
+  /** The absolute path of the unavailable data folder, with no control characters or .. traversal segments. */
+  folder: string;
+}
+
+const MAX_FOLDER_PATH_LENGTH = 4096;
+
 /** How many other output lines the reader keeps, for the crash screen. */
 export const TAIL_LINES = 40;
 
@@ -33,6 +51,50 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isAbsolutePath(value: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("/") || value.startsWith("\\\\");
+}
+
+/**
+ * Validates a folder path from a server status line or picker: must be a non-empty absolute path within
+ * MAX_FOLDER_PATH_LENGTH characters, with no null bytes or control characters, and no `..` traversal segments.
+ */
+export function validateFolderPath(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  if (value.length === 0 || value.length > MAX_FOLDER_PATH_LENGTH) return null;
+  if (/[\x00-\x1f\x7f]/.test(value)) return null;
+  if (!isAbsolutePath(value)) return null;
+  if (value.split(/[\\/]/).includes("..")) return null;
+  return value;
+}
+
+/** Formats a structured MEMEX_DATA_FOLDER line without the trailing newline. */
+export function formatDataFolderLine(problem: DataFolderProblem): string {
+  const folder = validateFolderPath(problem.folder);
+  if (!folder) throw new Error(`Invalid data folder path: ${String(problem.folder)}`);
+  if (problem.code !== "missing" && problem.code !== "not-a-folder") {
+    throw new Error(`Invalid data folder problem code: ${String(problem.code)}`);
+  }
+  return DATA_FOLDER_PREFIX + JSON.stringify({ code: problem.code, folder });
+}
+
+/**
+ * Parses one structured MEMEX_DATA_FOLDER line. Returns null unless the code is "missing" or "not-a-folder" and
+ * the folder is a valid absolute path free of null bytes, control characters, and `..` traversal.
+ */
+export function parseDataFolderLine(line: unknown): DataFolderProblem | null {
+  const trimmed = String(line ?? "").trim();
+  if (!trimmed.startsWith(DATA_FOLDER_PREFIX)) return null;
+  let payload: unknown;
+  try {
+    payload = JSON.parse(trimmed.slice(DATA_FOLDER_PREFIX.length));
+  } catch {
+    return null;
+  }
+  if (!isRecord(payload)) return null;
+  const { code, folder } = payload;
+  if (code !== "missing" && code !== "not-a-folder") return null;
+  const safeFolder = validateFolderPath(folder);
+  if (!safeFolder) return null;
+  return { code, folder: safeFolder };
 }
 
 /**
@@ -70,6 +132,8 @@ export function parseReadyLine(line: unknown, expectedApp: string): ReadyAnnounc
 export interface ReadyLineReader {
   /** Takes a chunk of standard output. Returns the announcement when this chunk completed the ready line. */
   push(chunk: unknown): ReadyAnnouncement | null;
+  /** Flushes any trailing line buffered without a line break when the stream ends. */
+  flush(): ReadyAnnouncement | null;
   /** The last lines of output that were not the ready line, oldest first. */
   tail(): string[];
 }
@@ -78,6 +142,13 @@ export interface ReadyLineReader {
 export function createReadyLineReader(expectedApp: string, onLine?: (line: string) => void): ReadyLineReader {
   let buffer = "";
   const kept: string[] = [];
+  const consumeLine = (line: string, alreadyFound: boolean): ReadyAnnouncement | null => {
+    const ready: ReadyAnnouncement | null = alreadyFound ? null : parseReadyLine(line, expectedApp);
+    if (ready) return ready;
+    keepLine(kept, line);
+    onLine?.(line);
+    return null;
+  };
   return {
     push(chunk) {
       buffer += String(chunk);
@@ -85,15 +156,16 @@ export function createReadyLineReader(expectedApp: string, onLine?: (line: strin
       buffer = lines.pop() ?? "";
       let found: ReadyAnnouncement | null = null;
       for (const line of lines) {
-        const ready: ReadyAnnouncement | null = found ? null : parseReadyLine(line, expectedApp);
-        if (ready) {
-          found = ready;
-          continue;
-        }
-        keepLine(kept, line);
-        onLine?.(line);
+        const ready = consumeLine(line, found !== null);
+        if (ready) found = ready;
       }
       return found;
+    },
+    flush() {
+      if (buffer === "") return null;
+      const line = buffer;
+      buffer = "";
+      return consumeLine(line, false);
     },
     tail() {
       return [...kept];
@@ -108,15 +180,28 @@ export function keepLine(kept: string[], line: string): void {
   if (kept.length > TAIL_LINES) kept.splice(0, kept.length - TAIL_LINES);
 }
 
+export interface LineSplitter {
+  (chunk: unknown): void;
+  /** Flushes any trailing line buffered without a line break when the stream ends. */
+  flush(): void;
+}
+
 /** Splits a stream into lines for keepLine and a callback; the last part waits for its line break. */
-export function createLineSplitter(onLine: (line: string) => void): (chunk: unknown) => void {
+export function createLineSplitter(onLine: (line: string) => void): LineSplitter {
   let buffer = "";
-  return (chunk) => {
+  const push = ((chunk: unknown) => {
     buffer += String(chunk);
     const lines = buffer.split(/\r?\n/);
     buffer = lines.pop() ?? "";
     for (const line of lines) onLine(line);
+  }) as LineSplitter;
+  push.flush = () => {
+    if (buffer === "") return;
+    const line = buffer;
+    buffer = "";
+    onLine(line);
   };
+  return push;
 }
 
 /** Whether a URL is a page of the app's own server: http://127.0.0.1:<port>. */

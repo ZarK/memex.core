@@ -317,37 +317,65 @@ describe("writeMemexReadme", () => {
 
 describe("openDataFolder", () => {
   const state = () => path.join(dir, "state");
-  it("makes the default folder on the first run only", async () => {
-    const data = path.join(dir, "Memex", "Photos");
-    expect(await openDataFolder({ app: "photos", data, source: "default", state: state() })).toEqual({ created: true });
-    expect(await openDataFolder({ app: "photos", data, source: "default", state: state() })).toEqual({ created: false });
-    await fs.rm(data, { recursive: true });
-    const error = await openDataFolder({ app: "photos", data, source: "default", state: state() }).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(DataFolderError);
-    expect(error).toMatchObject({ code: "missing", path: data });
-    expect((error as Error).message).toContain("used this folder before");
-    await expect(fs.stat(data)).rejects.toMatchObject({ code: "ENOENT" });
+  it("recreates a deleted default or memex-home folder cleanly without reading or writing data-folders.json", async () => {
+    for (const source of ["default", "memex-home"] as const) {
+      const data = path.join(dir, "Memex", source === "default" ? "Photos" : "Study");
+      const app = source === "default" ? "photos" : "study";
+      const stateDir = state();
+      const legacyFile = path.join(stateDir, "data-folders.json");
+
+      expect(await openDataFolder({ app, data, source, state: stateDir })).toEqual({ created: true });
+      expect((await fs.stat(data)).isDirectory()).toBe(true);
+      await expect(fs.stat(legacyFile)).rejects.toMatchObject({ code: "ENOENT" });
+
+      expect(await openDataFolder({ app, data, source, state: stateDir })).toEqual({ created: false });
+      await expect(fs.stat(legacyFile)).rejects.toMatchObject({ code: "ENOENT" });
+
+      // Deleting the folder starts fresh cleanly, even across repeated delete-and-reopen cycles.
+      await fs.rm(data, { recursive: true });
+      expect(await openDataFolder({ app, data, source, state: stateDir })).toEqual({ created: true });
+      expect((await fs.stat(data)).isDirectory()).toBe(true);
+      await expect(fs.stat(legacyFile)).rejects.toMatchObject({ code: "ENOENT" });
+
+      // Even if a legacy data-folders.json exists listing this folder, it is ignored and untouched.
+      await fs.mkdir(stateDir, { recursive: true });
+      const legacyContent = JSON.stringify({ format: "memex.data-folders/1", folders: [path.resolve(data)] }) + "\n";
+      await fs.writeFile(legacyFile, legacyContent);
+      await fs.rm(data, { recursive: true });
+      expect(await openDataFolder({ app, data, source, state: stateDir })).toEqual({ created: true });
+      expect((await fs.stat(data)).isDirectory()).toBe(true);
+      expect(await fs.readFile(legacyFile, "utf8")).toBe(legacyContent);
+      await fs.rm(legacyFile, { force: true });
+    }
   });
   it("stops for a missing chosen folder and does not make it", async () => {
     const data = path.join(dir, "Unplugged", "Photos");
     for (const source of ["flag", "variable", "locations"] as const) {
       const error = await openDataFolder({ app: "photos", data, source, state: state() }).catch((e: unknown) => e);
-      expect(error).toMatchObject({ code: "missing" });
+      expect(error).toBeInstanceOf(DataFolderError);
+      expect(error).toMatchObject({ code: "missing", path: data });
     }
     const error = await openDataFolder({ app: "photos", data, source: "variable", state: state() }).catch((e: unknown) => e);
     expect((error as Error).message).toContain("MEMEX_PHOTOS_HOME");
     const homeError = await openDataFolder({ app: "home", data, source: "variable", state: state() }).catch((e: unknown) => e);
     expect((homeError as Error).message).toContain("MEMEX_HOME_APP_HOME");
     await expect(fs.stat(data)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(path.join(state(), "data-folders.json"))).rejects.toMatchObject({ code: "ENOENT" });
   });
-  it("opens an existing chosen folder", async () => {
+  it("opens an existing chosen folder without writing data-folders.json", async () => {
     const data = path.join(dir, "Chosen");
     await fs.mkdir(data);
     expect(await openDataFolder({ app: "photos", data, source: "locations", state: state() })).toEqual({ created: false });
+    await expect(fs.stat(path.join(state(), "data-folders.json"))).rejects.toMatchObject({ code: "ENOENT" });
   });
-  it("refuses a file in place of the folder", async () => {
+  it("refuses a file in place of the folder for both default and custom sources", async () => {
     const data = path.join(dir, "file");
     await fs.writeFile(data, "");
-    await expect(openDataFolder({ app: "photos", data, source: "default", state: state() })).rejects.toMatchObject({ code: "not-a-folder" });
+    for (const source of ["default", "memex-home", "locations", "flag", "variable"] as const) {
+      await expect(openDataFolder({ app: "photos", data, source, state: state() })).rejects.toMatchObject({
+        code: "not-a-folder",
+        path: data,
+      });
+    }
   });
 });

@@ -42,7 +42,7 @@ await lock.release();
 | `describeLocation(path, options)` | `{ kind, provider, root, evidence }`: `local`, `sync` (OneDrive, Dropbox, iCloud Drive, Google Drive, Proton Drive, Nextcloud, pCloud, Box, Syncthing), `network`, `removable`, or `virtualized` (MSIX). Cheap checks only. |
 | `folderSize(dir, { limitBytes, timeBudgetMs })` | Bytes and files, stopped by a byte limit or a time budget. Never downloads online-only files. |
 | `locationWarnings(paths, options)`, `locationWarningText(warning)` | The warning for each folder that is not local, with a size estimate for synchronized folders. The archive is exempt. |
-| `openDataFolder({ app, data, source, state })` | Opens the data folder; makes it only on the first run with the default folder. |
+| `openDataFolder({ app, data, source, state })` | Opens the data folder; creates it when missing for `default` or `memex-home`, and stops for a missing custom folder. |
 | `acquireAppLock({ app, data, state })` | One running instance per app and data folder. |
 | `markCacheFolder(dir)` | `CACHEDIR.TAG`, and `.metadata_never_index` on macOS. |
 | `markPacksFolder(dir)` | Creates `dir`, and sets the macOS Time Machine backup-exclusion extended attribute on `darwin`. |

@@ -3,9 +3,10 @@
  * so the same server also runs under plain Node.js.
  */
 import { spawn } from "node:child_process";
-import { formatReadyLine } from "./ready-line.js";
+import { formatDataFolderLine, formatReadyLine, type DataFolderProblem } from "./ready-line.js";
 
-export { READY_PREFIX, formatReadyLine } from "./ready-line.js";
+export { DATA_FOLDER_PREFIX, READY_PREFIX, formatDataFolderLine, formatReadyLine } from "./ready-line.js";
+export type { DataFolderProblem, DataFolderProblemCode } from "./ready-line.js";
 
 /** The variables the shell sets for the server it starts. */
 export const DESKTOP_ENV = {
@@ -46,6 +47,17 @@ export function announceReady(
   write: (text: string) => unknown = (text) => process.stdout.write(text),
 ): void {
   write(`${formatReadyLine(announcement)}\n`);
+}
+
+/**
+ * Writes a structured MEMEX_DATA_FOLDER line before exit so the desktop shell can show a plain-language recovery
+ * screen instead of the crash screen when a custom data folder is missing or occupied by a file.
+ */
+export function announceDataFolderProblem(
+  problem: DataFolderProblem,
+  write: (text: string) => unknown = (text) => process.stderr.write(text),
+): void {
+  write(`${formatDataFolderLine(problem)}\n`);
 }
 
 interface ParentPortLike {

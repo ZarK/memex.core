@@ -12,6 +12,11 @@
     "kind": { "enum": ["app", "service", "tool"] },
     "version": { "type": "string", "minLength": 1 },
     "executable": { "type": "string", "minLength": 1, "description": "Absolute path of the program that starts the app." },
+    "args": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Optional arguments passed to executable when the service launcher starts this copy directly."
+    },
     "mcp": {
       "type": "object",
       "required": ["command", "args"],

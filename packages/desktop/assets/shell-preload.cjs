@@ -14,6 +14,9 @@ if (location.protocol === "memex-shell:") {
       retryRemote: () => ipcRenderer.invoke("memex-shell:retry-remote"),
       changeConnection: () => ipcRenderer.invoke("memex-shell:change-connection"),
       useLocalLibrary: () => ipcRenderer.invoke("memex-shell:use-local-library"),
+      tryAgain: () => ipcRenderer.invoke("memex-shell:try-again"),
+      chooseDataFolder: () => ipcRenderer.invoke("memex-shell:choose-data-folder"),
+      resetDataFolder: () => ipcRenderer.invoke("memex-shell:reset-data-folder"),
     }),
   );
 } else if (location.protocol === "http:" && location.hostname === "127.0.0.1") {

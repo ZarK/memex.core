@@ -11,6 +11,8 @@ export interface ServeAppOptions extends AppsOptions {
   kind: AppRecord["kind"];
   /** The program that starts this app, for the service launcher. Defaults to process.execPath. */
   executable?: string;
+  /** Optional arguments passed to executable when the service launcher starts this copy directly. */
+  args?: string[];
   /** The command that starts the stdio MCP server. Defaults to memex-<app> mcp. */
   mcp?: AppRecord["mcp"];
   /** The app's data folder (memexPaths().data). The app lock is for this folder. */
@@ -59,6 +61,7 @@ export async function serveApp(options: ServeAppOptions): Promise<RunningApp> {
       kind: options.kind,
       version: registry.version,
       executable: options.executable ?? process.execPath,
+      ...(options.args !== undefined ? { args: options.args } : {}),
       mcp: options.mcp ?? { command: `memex-${registry.app}`, args: ["mcp"] },
       running: { pid: process.pid, startedAt: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), url: server.url, tokenFile },
     };

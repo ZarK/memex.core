@@ -593,10 +593,13 @@ describe("native folder chooser IPC and preload isolation", () => {
     expect(Object.keys(shellPage.exposed)).toEqual(["memexShell"]);
     expect(Object.keys(shellPage.exposed.memexShell!).sort()).toEqual([
       "changeConnection",
+      "chooseDataFolder",
       "openNotices",
       "quit",
+      "resetDataFolder",
       "restart",
       "retryRemote",
+      "tryAgain",
       "useLocalLibrary",
     ]);
   });
