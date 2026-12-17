@@ -1,13 +1,16 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   DESKTOP_TARGETS,
+  LINUX_DEB_DEPENDS,
   LINUX_FORMATS,
+  LINUX_PACMAN_DEPENDS,
+  LINUX_RPM_DEPENDS,
   WAYLAND_OZONE_FLAG,
   appFolderName,
   builderConfig,
@@ -17,6 +20,7 @@ import {
   linuxAfterRemoveScript,
   linuxAppArmorProfile,
   macAppBundleName,
+  macEntitlements,
   nsisInstallerScript,
   parseBuildArch,
   parseDesktopTarget,
@@ -619,5 +623,245 @@ describe("CI runner profiles and multi-distro workflow checks", () => {
     expect(workflow).toContain("/opt/memex/");
     expect(workflow).toContain("PKGBUILD");
     expect(workflow).toContain("SHA256SUMS.txt");
+  });
+});
+
+function parseBooleanPlistDict(xml: string): Record<string, boolean> {
+  const withoutComments = xml.replace(/<!--[\s\S]*?-->/g, "").trim();
+  expect(withoutComments).toMatch(/^<\?xml version="1\.0" encoding="UTF-8"\?>/);
+  expect(withoutComments).toContain('<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"');
+  const dictMatch = /^[\s\S]*<plist version="1\.0">\s*<dict>([\s\S]*)<\/dict>\s*<\/plist>$/.exec(withoutComments);
+  if (!dictMatch) throw new Error("Malformed plist XML container.");
+  const body = dictMatch[1]!;
+  const entries: Record<string, boolean> = {};
+  const pairPattern = /<key>([^<]+)<\/key>\s*<(true|false)\/>/g;
+  let consumed = "";
+  for (const match of body.matchAll(pairPattern)) {
+    const key = match[1]!;
+    if (Object.prototype.hasOwnProperty.call(entries, key)) {
+      throw new Error(`Duplicate plist key: ${key}`);
+    }
+    entries[key] = match[2] === "true";
+    consumed += match[0];
+  }
+  if (body.replace(pairPattern, "").trim() !== "") {
+    throw new Error(`Unexpected plist content outside key/boolean pairs: ${body} (parsed ${consumed})`);
+  }
+  return entries;
+}
+
+describe("macOS Intel V8 entitlements and Linux OpenSSL 3 / ICU dependencies", () => {
+  it("grants allow-jit and allow-unsigned-executable-memory in both macOS plists while omitting dyld environment variables", () => {
+    const adhocConfig = builderConfig({ app: "photos", productName: "Memex Photos", files: ["main.mjs"] }) as Record<string, any>;
+    const signedConfig = builderConfig({
+      app: "photos",
+      productName: "Memex Photos",
+      files: ["main.mjs"],
+      macIdentity: "Developer ID Application: Example Team (TEAMID1234)",
+    }) as Record<string, any>;
+
+    expect(adhocConfig.mac.entitlements).toBe(macEntitlements(undefined));
+    expect(adhocConfig.mac.entitlements).toBe(macEntitlements("-"));
+    expect(adhocConfig.mac.entitlementsInherit).toBe(adhocConfig.mac.entitlements);
+    expect(signedConfig.mac.entitlements).toBe(macEntitlements("Developer ID Application: Example Team (TEAMID1234)"));
+    expect(signedConfig.mac.entitlementsInherit).toBe(signedConfig.mac.entitlements);
+
+    const adhocXml = readFileSync(adhocConfig.mac.entitlements, "utf8");
+    const signedXml = readFileSync(signedConfig.mac.entitlements, "utf8");
+
+    expect(parseBooleanPlistDict(adhocXml)).toEqual({
+      "com.apple.security.cs.allow-jit": true,
+      "com.apple.security.cs.allow-unsigned-executable-memory": true,
+      "com.apple.security.cs.disable-library-validation": true,
+    });
+    expect(parseBooleanPlistDict(signedXml)).toEqual({
+      "com.apple.security.cs.allow-jit": true,
+      "com.apple.security.cs.allow-unsigned-executable-memory": true,
+    });
+
+    for (const xml of [adhocXml, signedXml]) {
+      expect(xml).not.toContain("com.apple.security.cs.allow-dyld-environment-variables");
+      expect(xml).not.toContain("allow-dyld-environment-variables");
+      expect(xml).not.toContain("com.apple.security.cs.disable-executable-page-protection");
+    }
+  });
+
+  it("includes OpenSSL 3 and ICU in default RPM/pacman dependencies and merges optional linuxDepends without dropping defaults", () => {
+    expect(LINUX_RPM_DEPENDS).toContain("(openssl3-libs or openssl-libs < 1:4)");
+    expect(LINUX_RPM_DEPENDS).toContain("libicu");
+    expect(LINUX_PACMAN_DEPENDS).toContain("openssl-3");
+    expect(LINUX_PACMAN_DEPENDS).toContain("icu");
+
+    // Negative case: omitting linuxDepends (or passing an empty object) preserves all existing defaults + OpenSSL 3 / ICU.
+    const defaultConfig = builderConfig({ app: "photos", productName: "Memex Photos", files: ["main.mjs"] }) as Record<string, any>;
+    expect(defaultConfig.deb.depends).toEqual([...LINUX_DEB_DEPENDS]);
+    expect(defaultConfig.rpm.depends).toEqual([...LINUX_RPM_DEPENDS]);
+    expect(defaultConfig.pacman.depends).toEqual([...LINUX_PACMAN_DEPENDS]);
+    expect(defaultConfig.rpm.depends).toEqual([
+      "gtk3",
+      "libnotify",
+      "nss",
+      "libXScrnSaver",
+      "(libXtst or libXtst6)",
+      "xdg-utils",
+      "at-spi2-core",
+      "(libuuid or libuuid1)",
+      "libsecret",
+      "(openssl3-libs or openssl-libs < 1:4)",
+      "libicu",
+    ]);
+    expect(defaultConfig.pacman.depends).toEqual([
+      "gtk3",
+      "nss",
+      "libxss",
+      "libnotify",
+      "xdg-utils",
+      "at-spi2-core",
+      "libsecret",
+      "openssl-3",
+      "icu",
+    ]);
+
+    const emptyOverrideConfig = builderConfig({
+      app: "photos",
+      productName: "Memex Photos",
+      files: ["main.mjs"],
+      linuxDepends: {},
+    }) as Record<string, any>;
+    expect(emptyOverrideConfig.deb.depends).toEqual([...LINUX_DEB_DEPENDS]);
+    expect(emptyOverrideConfig.rpm.depends).toEqual([...LINUX_RPM_DEPENDS]);
+    expect(emptyOverrideConfig.pacman.depends).toEqual([...LINUX_PACMAN_DEPENDS]);
+
+    // Mutating returned arrays never mutates subsequent configs or exported constants.
+    defaultConfig.rpm.depends.push("mutated-only-locally");
+    expect(LINUX_RPM_DEPENDS).not.toContain("mutated-only-locally");
+
+    // Positive merge + deduplication across deb, rpm, and pacman.
+    const mergedConfig = builderConfig({
+      app: "photos",
+      productName: "Memex Photos",
+      files: ["main.mjs"],
+      linuxDepends: {
+        deb: ["ffmpeg", "libsecret-1-0", "libimage-exiftool-perl", "libssl3t64 | libssl3", "ffmpeg"],
+        rpm: ["(ffmpeg-free or ffmpeg)", "libicu", "perl-Image-ExifTool", "(ffmpeg-free or ffmpeg)"],
+        pacman: ["ffmpeg", "openssl-3", "icu", "perl-image-exiftool", "ffmpeg"],
+      },
+    }) as Record<string, any>;
+
+    expect(mergedConfig.deb.depends).toEqual([
+      ...LINUX_DEB_DEPENDS,
+      "ffmpeg",
+      "libimage-exiftool-perl",
+      "libssl3t64 | libssl3",
+    ]);
+    expect(mergedConfig.rpm.depends).toEqual([
+      ...LINUX_RPM_DEPENDS,
+      "(ffmpeg-free or ffmpeg)",
+      "perl-Image-ExifTool",
+    ]);
+    expect(mergedConfig.pacman.depends).toEqual([
+      ...LINUX_PACMAN_DEPENDS,
+      "ffmpeg",
+      "perl-image-exiftool",
+    ]);
+
+    // Partial override: specifying only one distro leaves the other distros at their defaults.
+    const rpmOnlyConfig = builderConfig({
+      app: "photos",
+      productName: "Memex Photos",
+      files: ["main.mjs"],
+      linuxDepends: { rpm: ["ImageMagick"] },
+    }) as Record<string, any>;
+    expect(rpmOnlyConfig.deb.depends).toEqual([...LINUX_DEB_DEPENDS]);
+    expect(rpmOnlyConfig.rpm.depends).toEqual([...LINUX_RPM_DEPENDS, "ImageMagick"]);
+    expect(rpmOnlyConfig.pacman.depends).toEqual([...LINUX_PACMAN_DEPENDS]);
+
+    // Production-path PKGBUILD oracle: default and merged pacman dependencies flow cleanly into PKGBUILD output.
+    const defaultPkgbuild = generatePkgbuild({
+      app: "photos",
+      productName: "Memex Photos",
+      version: "1.0.0",
+      description: "Local-first photo library",
+      homepage: "https://memex.to/photos",
+      artifactBase: "Memex.Photos",
+      releaseUrlBase: "https://example.test/releases/download/v1.0.0",
+      artifacts: {
+        x64: { filename: "Memex.Photos-1.0.0-linux-x64.pkg.tar.zst", sha256: "b".repeat(64) },
+      },
+    });
+    expect(defaultPkgbuild).toContain("'openssl-3' 'icu'");
+
+    const mergedPkgbuild = generatePkgbuild({
+      app: "photos",
+      productName: "Memex Photos",
+      version: "1.0.0",
+      description: "Local-first photo library",
+      homepage: "https://memex.to/photos",
+      artifactBase: "Memex.Photos",
+      releaseUrlBase: "https://example.test/releases/download/v1.0.0",
+      depends: mergedConfig.pacman.depends,
+      artifacts: {
+        x64: { filename: "Memex.Photos-1.0.0-linux-x64.pkg.tar.zst", sha256: "b".repeat(64) },
+      },
+    });
+    expect(mergedPkgbuild).toContain("'openssl-3' 'icu' 'ffmpeg' 'perl-image-exiftool'");
+  });
+
+  it("rejects empty, flag-prefixed, multiline, and shell-metacharacter entries in linuxDepends", () => {
+    for (const bad of ["", "   ", "--after-install=/tmp/evil", "-d", "ffmpeg\nMaintainer: evil@example.org", "ffmpeg\u0000", "ffmpeg; id", "$(id)"]) {
+      expect(() =>
+        builderConfig({ app: "photos", productName: "Memex Photos", files: ["main.mjs"], linuxDepends: { deb: [bad] } }),
+      ).toThrow(/Invalid deb dependency/);
+      expect(() =>
+        builderConfig({ app: "photos", productName: "Memex Photos", files: ["main.mjs"], linuxDepends: { rpm: [bad] } }),
+      ).toThrow(/Invalid rpm dependency/);
+      expect(() =>
+        builderConfig({ app: "photos", productName: "Memex Photos", files: ["main.mjs"], linuxDepends: { pacman: [bad] } }),
+      ).toThrow(/Invalid pacman dependency/);
+    }
+    expect(() =>
+      generatePkgbuild({
+        app: "photos",
+        productName: "Memex Photos",
+        version: "1.0.0",
+        description: "Local-first photo library",
+        homepage: "https://memex.to/photos",
+        artifactBase: "Memex.Photos",
+        releaseUrlBase: "https://example.test/releases/download/v1.0.0",
+        depends: ["-evil"],
+        artifacts: {
+          x64: { filename: "Memex.Photos-1.0.0-linux-x64.pkg.tar.zst", sha256: "c".repeat(64) },
+        },
+      }),
+    ).toThrow(/Invalid Arch dependency name/);
+  });
+
+  it("keeps workspace and shipped dist/build.js exports and asset paths aligned", async () => {
+    const pkgPath = path.join(REPO_ROOT, "packages", "desktop", "package.json");
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
+      files: string[];
+      exports: Record<string, { import: string; types: string }>;
+    };
+    expect(pkg.files).toContain("assets");
+    expect(pkg.files).toContain("dist");
+    expect(pkg.exports["./build"]).toEqual({
+      types: "./dist/build.d.ts",
+      import: "./dist/build.js",
+    });
+
+    const distBuildPath = path.join(REPO_ROOT, "packages", "desktop", "dist", "build.js");
+    expect(existsSync(distBuildPath)).toBe(true);
+    const shippedBuild = (await import(pathToFileURL(distBuildPath).href)) as typeof import("../src/build.js");
+    expect(shippedBuild.LINUX_DEB_DEPENDS).toEqual(LINUX_DEB_DEPENDS);
+    expect(shippedBuild.LINUX_RPM_DEPENDS).toEqual(LINUX_RPM_DEPENDS);
+    expect(shippedBuild.LINUX_PACMAN_DEPENDS).toEqual(LINUX_PACMAN_DEPENDS);
+    expect(existsSync(shippedBuild.macEntitlements("-"))).toBe(true);
+    expect(existsSync(shippedBuild.macEntitlements("Developer ID Application: Example"))).toBe(true);
+    expect(readFileSync(shippedBuild.macEntitlements("-"), "utf8")).toContain(
+      "<key>com.apple.security.cs.allow-unsigned-executable-memory</key>",
+    );
+    expect(readFileSync(shippedBuild.macEntitlements("Developer ID Application: Example"), "utf8")).toContain(
+      "<key>com.apple.security.cs.allow-unsigned-executable-memory</key>",
+    );
   });
 });

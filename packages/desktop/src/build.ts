@@ -2,6 +2,7 @@
 export {
   BUILD_ARCHES,
   DESKTOP_TARGETS,
+  LINUX_DEB_DEPENDS,
   LINUX_FORMATS,
   LINUX_PACMAN_DEPENDS,
   LINUX_RPM_DEPENDS,
@@ -25,7 +26,7 @@ export {
   rewriteLinuxFpmOptions,
   zeroSpaceAppName,
 } from "./builder.js";
-export type { BuildArch, BuilderOptions, DesktopInstallPaths, DesktopTarget, LinuxFormat } from "./builder.js";
+export type { BuildArch, BuilderOptions, DesktopInstallPaths, DesktopTarget, LinuxDepends, LinuxFormat } from "./builder.js";
 export { buildWindowsCliLauncher, cliShimName, desktopProgram, findWindowsCsc, installedCliShim, unixCliShim, windowsCliLauncherSource, writeCliShim } from "./cli-shim.js";
 export type { CliShimOptions } from "./cli-shim.js";
 export { electronExecutablePath, electronPackageDir, fetchElectron } from "./fetch-electron.js";

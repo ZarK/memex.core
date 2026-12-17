@@ -15,6 +15,19 @@ export type DesktopTarget = (typeof DESKTOP_TARGETS)[number];
 export const LINUX_FORMATS = ["AppImage", "deb", "rpm", "pacman"] as const;
 export type LinuxFormat = (typeof LINUX_FORMATS)[number];
 
+/** Default Debian/Ubuntu runtime dependencies for deb packages. */
+export const LINUX_DEB_DEPENDS = [
+  "libgtk-3-0",
+  "libnotify4",
+  "libnss3",
+  "libxss1",
+  "libxtst6",
+  "xdg-utils",
+  "libatspi2.0-0",
+  "libuuid1",
+  "libsecret-1-0",
+] as const;
+
 /** Default Fedora/RHEL runtime dependencies for RPM packages. */
 export const LINUX_RPM_DEPENDS = [
   "gtk3",
@@ -26,6 +39,8 @@ export const LINUX_RPM_DEPENDS = [
   "at-spi2-core",
   "(libuuid or libuuid1)",
   "libsecret",
+  "(openssl3-libs or openssl-libs < 1:4)",
+  "libicu",
 ] as const;
 
 /** Default Arch Linux runtime dependencies for pacman packages. */
@@ -37,7 +52,16 @@ export const LINUX_PACMAN_DEPENDS = [
   "xdg-utils",
   "at-spi2-core",
   "libsecret",
+  "openssl-3",
+  "icu",
 ] as const;
+
+/** Extra per-distribution Linux runtime package dependencies merged with the Memex defaults. */
+export interface LinuxDepends {
+  deb?: readonly string[];
+  rpm?: readonly string[];
+  pacman?: readonly string[];
+}
 
 /** Linux launcher flag enabling native Wayland with automatic X11 fallback. */
 export const WAYLAND_OZONE_FLAG = "--ozone-platform-hint=auto";
@@ -64,6 +88,8 @@ export interface BuilderOptions {
   arch?: BuildArch | readonly BuildArch[];
   /** Linux package formats to build. Defaults to AppImage, deb, rpm, and pacman. */
   linuxFormats?: readonly LinuxFormat[];
+  /** Optional extra per-distribution Linux runtime dependencies merged with the default deb, rpm, and pacman dependencies. */
+  linuxDepends?: LinuxDepends;
   copyright?: string;
   /** The project's web page. Linux packages name it as their homepage; electron-builder refuses a deb without one. */
   homepage?: string;
@@ -139,8 +165,9 @@ export const SERVICES_NSIS_INCLUDE = "installer.nsh";
 export const SERVICES_DMG_NOTE = "About Memex services.txt";
 
 /**
- * The hardened runtime entitlements for a macOS signing identity, from this package's assets: the JIT that V8 needs,
- * and for an ad-hoc signature ("-") no library validation. Never allow-dyld-environment-variables.
+ * The hardened runtime entitlements for a macOS signing identity, from this package's assets: the JIT and unsigned
+ * executable memory that V8 needs (including carried Node.js programs on Intel macOS), and for an ad-hoc signature ("-")
+ * no library validation. Never allow-dyld-environment-variables.
  */
 export function macEntitlements(identity: string | undefined): string {
   const file = (identity ?? "-") === "-" ? "entitlements.mac.adhoc.plist" : "entitlements.mac.plist";
@@ -353,6 +380,33 @@ function resolveLinuxFormats(formats: BuilderOptions["linuxFormats"]): LinuxForm
   return out;
 }
 
+const DEB_OR_RPM_DEPEND = /^[A-Za-z0-9(][A-Za-z0-9()+._:<>=|~ -]*$/;
+/** Pattern for a valid Arch Linux / pacman runtime dependency name (with optional version constraint). */
+export const PACMAN_DEPEND_PATTERN = /^[a-z0-9@._+][a-z0-9@._+-]*(?:(?:>=|<=|=|>|<)[a-z0-9@._+:-]+)?$/i;
+
+function mergeLinuxDepends(
+  format: "deb" | "rpm" | "pacman",
+  defaults: readonly string[],
+  extra: readonly string[] | undefined,
+): string[] {
+  const merged = [...defaults];
+  if (extra === undefined) return merged;
+  const pattern = format === "pacman" ? PACMAN_DEPEND_PATTERN : DEB_OR_RPM_DEPEND;
+  for (const raw of extra) {
+    if (typeof raw !== "string" || /[\r\n\u0000]/.test(raw)) {
+      throw new Error(`Invalid ${format} dependency "${String(raw)}".`);
+    }
+    const trimmed = raw.trim();
+    if (trimmed === "" || !pattern.test(trimmed)) {
+      throw new Error(`Invalid ${format} dependency "${raw}".`);
+    }
+    if (!merged.includes(trimmed)) {
+      merged.push(trimmed);
+    }
+  }
+  return merged;
+}
+
 /** The electron-builder configuration object. Pass it as the config of electron-builder's build(). */
 export function builderConfig(options: BuilderOptions): Record<string, unknown> {
   assertAppId(options.app);
@@ -492,19 +546,20 @@ export function builderConfig(options: BuilderOptions): Record<string, unknown> 
     },
     deb: {
       packageName: paths.linuxExecutable,
+      depends: mergeLinuxDepends("deb", LINUX_DEB_DEPENDS, options.linuxDepends?.deb),
       artifactName: `${base}-\${version}-linux-${linuxArchToken}.deb`,
       ...fpmScripts,
     },
     rpm: {
       packageName: paths.linuxExecutable,
-      depends: [...LINUX_RPM_DEPENDS],
+      depends: mergeLinuxDepends("rpm", LINUX_RPM_DEPENDS, options.linuxDepends?.rpm),
       artifactName: `${base}-\${version}-linux-${linuxArchToken}.rpm`,
       ...fpmScripts,
     },
     pacman: {
       packageName: paths.linuxExecutable,
       compression: "zstd",
-      depends: [...LINUX_PACMAN_DEPENDS],
+      depends: mergeLinuxDepends("pacman", LINUX_PACMAN_DEPENDS, options.linuxDepends?.pacman),
       artifactName: `${base}-\${version}-linux-${linuxArchToken}.pkg.tar.zst`,
       ...fpmScripts,
     },
