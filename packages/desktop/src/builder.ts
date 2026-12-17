@@ -381,7 +381,8 @@ function resolveLinuxFormats(formats: BuilderOptions["linuxFormats"]): LinuxForm
 }
 
 const DEB_OR_RPM_DEPEND = /^[A-Za-z0-9(][A-Za-z0-9()+._:<>=|~ -]*$/;
-const PACMAN_DEPEND = /^[a-z0-9@._+][a-z0-9@._+-]*(?:(?:>=|<=|=|>|<)[a-z0-9@._+:-]+)?$/i;
+/** Pattern for a valid Arch Linux / pacman runtime dependency name (with optional version constraint). */
+export const PACMAN_DEPEND_PATTERN = /^[a-z0-9@._+][a-z0-9@._+-]*(?:(?:>=|<=|=|>|<)[a-z0-9@._+:-]+)?$/i;
 
 function mergeLinuxDepends(
   format: "deb" | "rpm" | "pacman",
@@ -390,7 +391,7 @@ function mergeLinuxDepends(
 ): string[] {
   const merged = [...defaults];
   if (extra === undefined) return merged;
-  const pattern = format === "pacman" ? PACMAN_DEPEND : DEB_OR_RPM_DEPEND;
+  const pattern = format === "pacman" ? PACMAN_DEPEND_PATTERN : DEB_OR_RPM_DEPEND;
   for (const raw of extra) {
     if (typeof raw !== "string" || /[\r\n\u0000]/.test(raw)) {
       throw new Error(`Invalid ${format} dependency "${String(raw)}".`);

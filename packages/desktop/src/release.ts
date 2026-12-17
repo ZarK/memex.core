@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { LINUX_PACMAN_DEPENDS, installPaths, type BuildArch, type DesktopTarget } from "./builder.js";
+import { LINUX_PACMAN_DEPENDS, PACMAN_DEPEND_PATTERN, installPaths, type BuildArch, type DesktopTarget } from "./builder.js";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Release version: the app's package.json, the desktop package.json (when separate) and the v<version> tag agree.
@@ -230,7 +230,7 @@ export function generatePkgbuild(input: PkgbuildInput): string {
   const license = assertSingleLine(input.license ?? "MIT", "license");
   const depends = input.depends ?? LINUX_PACMAN_DEPENDS;
   for (const dep of depends) {
-    if (!/^[a-z0-9@._+][a-z0-9@._+-]*(?:(?:>=|<=|=|>|<)[a-z0-9@._+:-]+)?$/i.test(dep)) {
+    if (!PACMAN_DEPEND_PATTERN.test(dep)) {
       throw new Error(`Invalid Arch dependency name: ${dep}`);
     }
   }
