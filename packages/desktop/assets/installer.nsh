@@ -86,7 +86,7 @@
   ${ElseIf} $R2 == 1
     DetailPrint "Uninstall was not successful. Not able to launch uninstaller!"
   ${ElseIf} $R0 != 0
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0" /SD IDOK
     DetailPrint "Uninstall was not successful. Uninstaller error code: $R0."
     Pop $R2
     Pop $R1

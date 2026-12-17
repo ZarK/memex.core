@@ -1,5 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -51,6 +52,91 @@ import { serviceTarget } from "../src/services.js";
 import { smokeLaunchCommand } from "../src/smoke-run.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+
+function assertBalancedNsisBlocks(script: string): void {
+  const stack: Array<{ kind: "macro" | "function" | "preproc" | "logic"; line: number; sawElse?: boolean }> = [];
+  const lines = script.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim();
+    if (trimmed === "" || trimmed.startsWith(";") || trimmed.startsWith("#")) continue;
+    if (/^!macro\s+\w+/i.test(trimmed)) {
+      stack.push({ kind: "macro", line: i + 1 });
+    } else if (/^!macroend\b/i.test(trimmed)) {
+      const top = stack.pop();
+      expect(top?.kind, `unmatched !macroend at line ${i + 1}`).toBe("macro");
+    } else if (/^Function\s+[\w.]+/i.test(trimmed)) {
+      stack.push({ kind: "function", line: i + 1 });
+    } else if (/^FunctionEnd\b/i.test(trimmed)) {
+      const top = stack.pop();
+      expect(top?.kind, `unmatched FunctionEnd at line ${i + 1}`).toBe("function");
+    } else if (/^!if(?:n?def|macrodef|macrondef)?\b/i.test(trimmed)) {
+      stack.push({ kind: "preproc", line: i + 1, sawElse: false });
+    } else if (/^!else\b/i.test(trimmed)) {
+      const top = stack[stack.length - 1];
+      expect(top?.kind, `unmatched !else at line ${i + 1}`).toBe("preproc");
+      expect(top?.sawElse, `duplicate !else at line ${i + 1}`).toBe(false);
+      if (top) top.sawElse = true;
+    } else if (/^!endif\b/i.test(trimmed)) {
+      const top = stack.pop();
+      expect(top?.kind, `unmatched !endif at line ${i + 1}`).toBe("preproc");
+    } else if (/^\$\{(?:If|IfNot)\b/i.test(trimmed)) {
+      stack.push({ kind: "logic", line: i + 1, sawElse: false });
+    } else if (/^\$\{(?:AndIf|AndIfNot|OrIf|OrIfNot)\b/i.test(trimmed)) {
+      const top = stack[stack.length - 1];
+      expect(top?.kind, `dangling LogicLib conjunction at line ${i + 1}`).toBe("logic");
+      expect(top?.sawElse, `conjunction after Else at line ${i + 1}`).toBe(false);
+    } else if (/^\$\{ElseIf(?:Not)?\b/i.test(trimmed)) {
+      const top = stack[stack.length - 1];
+      expect(top?.kind, `unmatched ElseIf at line ${i + 1}`).toBe("logic");
+      expect(top?.sawElse, `ElseIf after Else at line ${i + 1}`).toBe(false);
+    } else if (/^\$\{Else\}/i.test(trimmed)) {
+      const top = stack[stack.length - 1];
+      expect(top?.kind, `unmatched Else at line ${i + 1}`).toBe("logic");
+      expect(top?.sawElse, `duplicate Else at line ${i + 1}`).toBe(false);
+      if (top) top.sawElse = true;
+    } else if (/^\$\{EndIf\}/i.test(trimmed)) {
+      const top = stack.pop();
+      expect(top?.kind, `unmatched EndIf at line ${i + 1}`).toBe("logic");
+    }
+  }
+  expect(stack, `unclosed NSIS blocks: ${JSON.stringify(stack)}`).toEqual([]);
+}
+
+function findMakensis(): string | undefined {
+  const exeName = process.platform === "win32" ? "makensis.exe" : "makensis";
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, exeName);
+    if (existsSync(candidate)) return candidate;
+  }
+  if (process.platform === "win32") {
+    for (const root of [process.env["ProgramFiles(x86)"], process.env.ProgramFiles]) {
+      if (!root) continue;
+      const candidate = path.join(root, "NSIS", "makensis.exe");
+      if (existsSync(candidate)) return candidate;
+    }
+    const localAppData = process.env.LOCALAPPDATA;
+    if (localAppData) {
+      const cacheRoot = path.join(localAppData, "electron-builder", "Cache");
+      if (existsSync(cacheRoot)) {
+        for (const entry of readdirSync(cacheRoot, { withFileTypes: true })) {
+          if (!entry.isDirectory() || !entry.name.startsWith("nsis-")) continue;
+          const outer = path.join(cacheRoot, entry.name);
+          const direct = path.join(outer, "makensis.exe");
+          if (existsSync(direct)) return direct;
+          for (const inner of readdirSync(outer, { withFileTypes: true })) {
+            if (!inner.isDirectory()) continue;
+            const nested = path.join(outer, inner.name, "makensis.exe");
+            if (existsSync(nested)) return nested;
+          }
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+const MAKENSIS_BIN = findMakensis();
 
 describe("zero-space installation paths", () => {
   it("computes zero-space Windows, macOS, and Linux paths for standard apps and home", () => {
@@ -136,12 +222,9 @@ describe("zero-space installation paths", () => {
   it("aligns NSIS wizard hooks with electron-builder templates, preserves error-level 2 on real uninstall failure, and rejects invalid install folders", () => {
     const script = nsisInstallerScript({ app: "photos" });
 
-    // Balanced NSIS preprocessor and LogicLib blocks so makensis -WX compiles cleanly.
-    const countMatches = (pattern: RegExp) => (script.match(pattern) ?? []).length;
-    expect(countMatches(/^\s*!macro\s+\w+/gm)).toBe(countMatches(/^\s*!macroend\b/gm));
-    expect(countMatches(/^\s*Function\s+\w+/gm)).toBe(countMatches(/^\s*FunctionEnd\b/gm));
-    expect(countMatches(/^\s*!if(?:n?def)\s+\w+/gm)).toBe(countMatches(/^\s*!endif\b/gm));
-    expect(countMatches(/^\s*\$\{(?:If|if|ifNot)\b/gm)).toBe(countMatches(/^\s*\$\{(?:EndIf|endIf)\}/gm));
+    // Strict stack-based check over every !macro, Function, preprocessor conditional, and LogicLib branch
+    // (including ${AndIf}, ${AndIfNot}, ${ElseIf}, and ${Else}).
+    assertBalancedNsisBlocks(script);
 
     // Verify exact hook integration points against installed app-builder-lib NSIS templates.
     const req = createRequire(path.join(REPO_ROOT, "packages", "desktop", "examples", "hello", "package.json"));
@@ -196,6 +279,7 @@ describe("zero-space installation paths", () => {
     expect(readRegIdx).toBeGreaterThan(ifErrorsIdx);
     expect(uninstallCheckBlock).toContain('${AndIfNot} ${FileExists} "$R1"');
     expect(uninstallCheckBlock).toContain("${ElseIf} $R0 != 0");
+    expect(uninstallCheckBlock).toContain("/SD IDOK");
     expect(uninstallCheckBlock).toContain("SetErrorLevel 2");
     expect(uninstallCheckBlock).toContain("Quit");
 
@@ -207,6 +291,305 @@ describe("zero-space installation paths", () => {
       expect(() => nsisInstallerScript({ app: "photos", installFolder: badFolder })).toThrow();
     }
   });
+
+  it.runIf(MAKENSIS_BIN !== undefined)(
+    "compiles installer.nsh cleanly under makensis -WX (installer and uninstaller modes) and executes wizard path hooks in a scratch harness",
+    () => {
+      const tmpDir = mkdtempSync(path.join(os.tmpdir(), "memex-nsis-wx-"));
+      try {
+        const req = createRequire(path.join(REPO_ROOT, "packages", "desktop", "examples", "hello", "package.json"));
+        const appBuilderPkg = req.resolve("app-builder-lib/package.json");
+        const nsisIncludeDir = path.join(path.dirname(appBuilderPkg), "templates", "nsis", "include");
+
+        const generatedInclude = path.join(tmpDir, "memex-installer.nsh");
+        writeFileSync(generatedInclude, nsisInstallerScript({ app: "photos" }), "utf8");
+
+        const compileHarnessPath = path.join(tmpDir, "compile-harness.nsi");
+        const compiledInstallerExe = path.join(tmpDir, "compile-installer.exe");
+        const compiledUninstallerExe = path.join(tmpDir, "compile-uninstaller.exe");
+
+        // Full compile harness exercising every macro and function in installer.nsh (and app-builder-lib's
+        // StrContains.nsh + GetInQuotes + instFilesPre) under makensis -WX for both installer and BUILD_UNINSTALLER.
+        const compileHarness = [
+          "Unicode true",
+          "RequestExecutionLevel user",
+          `OutFile "${compiledInstallerExe}"`,
+          '!include "LogicLib.nsh"',
+          `!addincludedir "${nsisIncludeDir}"`,
+          '!define APP_FILENAME "MemexPhotos"',
+          '!define APP_EXECUTABLE_FILENAME "MemexPhotos.exe"',
+          '!define UNINSTALL_REGISTRY_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\to.memex.photos"',
+          '!define UNINSTALL_REGISTRY_KEY_2 "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\to.memex.photos.legacy"',
+          "!define allowToChangeInstallationDirectory",
+          "Var perUserInstallationFolder",
+          "Var hasPerMachineInstallation",
+          "Var hasPerUserInstallation",
+          "Var isForceCurrentInstall",
+          "Var isUpdatedFlag",
+          "Var simulatedDParam",
+          '!define isUpdated "$isUpdatedFlag == 1"',
+          "!ifndef BUILD_UNINSTALLER",
+          '  !include "StrContains.nsh"',
+          '  LangString uninstallFailed 1033 "Uninstall failed"',
+          "  !macro GetDParameter outVar",
+          "    StrCpy ${outVar} $simulatedDParam",
+          "  !macroend",
+          "  !macro setInstallModePerUser",
+          '    ${if} $perUserInstallationFolder != ""',
+          "      StrCpy $INSTDIR $perUserInstallationFolder",
+          "    ${else}",
+          '      StrCpy $INSTDIR "$LOCALAPPDATA\\Programs\\${APP_FILENAME}"',
+          "    ${endIf}",
+          "    !insertmacro GetDParameter $R0",
+          '    ${If} $R0 != ""',
+          "      StrCpy $INSTDIR $R0",
+          "    ${EndIf}",
+          "  !macroend",
+          "  Function GetInQuotes",
+          "    Exch $R0",
+          "    Exch $R0",
+          "  FunctionEnd",
+          "  !macro GetInQuotes Var Str",
+          '    Push "${Str}"',
+          "    Call GetInQuotes",
+          '    Pop "${Var}"',
+          "  !macroend",
+          "  !define MUI_PAGE_CUSTOMFUNCTION_PRE instFilesPre",
+          "  Function instFilesPre",
+          '    ${StrContains} $0 "${APP_FILENAME}" $INSTDIR',
+          '    ${If} $0 == ""',
+          '      StrCpy $INSTDIR "$INSTDIR\\${APP_FILENAME}"',
+          "    ${EndIf}",
+          "  FunctionEnd",
+          "!endif",
+          `!include "${generatedInclude}"`,
+          "!ifndef BUILD_UNINSTALLER",
+          "  !insertmacro customPageAfterChangeDir",
+          "!endif",
+          "Function invokeInstallModeHook",
+          "  !insertmacro customInstallMode",
+          "FunctionEnd",
+          'Section "Main"',
+          '  StrCpy $perUserInstallationFolder ""',
+          '  StrCpy $simulatedDParam ""',
+          '  StrCpy $isUpdatedFlag "0"',
+          '  StrCpy $hasPerMachineInstallation "0"',
+          '  StrCpy $hasPerUserInstallation "0"',
+          '  StrCpy $isForceCurrentInstall "0"',
+          "  !ifndef BUILD_UNINSTALLER",
+          "    !insertmacro customInit",
+          "    Call invokeInstallModeHook",
+          "    Call ${MUI_PAGE_CUSTOMFUNCTION_PRE}",
+          "    !insertmacro customUnInstallCheck",
+          "    !insertmacro customInstall",
+          "  !else",
+          "    Call invokeInstallModeHook",
+          "    !insertmacro customUnInstall",
+          "  !endif",
+          '  DetailPrint "$perUserInstallationFolder|$simulatedDParam|$isUpdatedFlag|$hasPerMachineInstallation|$hasPerUserInstallation|$isForceCurrentInstall"',
+          "SectionEnd",
+        ].join("\r\n");
+        writeFileSync(compileHarnessPath, compileHarness, "utf8");
+
+        const installerCompile = spawnSync(MAKENSIS_BIN!, ["-WX", compileHarnessPath], { encoding: "utf8" });
+        expect(installerCompile.status, `${installerCompile.stdout}\n${installerCompile.stderr}`).toBe(0);
+        expect(existsSync(compiledInstallerExe)).toBe(true);
+
+        const uninstallerHarnessPath = path.join(tmpDir, "compile-uninstaller.nsi");
+        writeFileSync(
+          uninstallerHarnessPath,
+          compileHarness.replace(`OutFile "${compiledInstallerExe}"`, `OutFile "${compiledUninstallerExe}"`),
+          "utf8",
+        );
+        const uninstallerCompile = spawnSync(MAKENSIS_BIN!, ["-WX", "-DBUILD_UNINSTALLER", uninstallerHarnessPath], {
+          encoding: "utf8",
+        });
+        expect(uninstallerCompile.status, `${uninstallerCompile.stdout}\n${uninstallerCompile.stderr}`).toBe(0);
+        expect(existsSync(compiledUninstallerExe)).toBe(true);
+
+        // Negative makensis -WX check: omitting Call instFilesPre leaves instFilesPre unreferenced and fails -WX.
+        const brokenInclude = path.join(tmpDir, "broken-installer.nsh");
+        writeFileSync(
+          brokenInclude,
+          nsisInstallerScript({ app: "photos" }).replaceAll("Call instFilesPre", "Nop"),
+          "utf8",
+        );
+        const brokenHarnessPath = path.join(tmpDir, "broken-harness.nsi");
+        writeFileSync(
+          brokenHarnessPath,
+          compileHarness
+            .replace(`!include "${generatedInclude}"`, `!include "${brokenInclude}"`)
+            .replace(`OutFile "${compiledInstallerExe}"`, `OutFile "${path.join(tmpDir, "broken.exe")}"`),
+          "utf8",
+        );
+        const brokenCompile = spawnSync(MAKENSIS_BIN!, ["-WX", brokenHarnessPath], { encoding: "utf8" });
+        expect(brokenCompile.status).not.toBe(0);
+
+        // Execute a pure scratch runtime harness on Windows (zero registry reads/writes, zero files outside tmpDir)
+        // to observe customInit, customInstallMode, and memexInstFilesPre across all five $INSTDIR cases.
+        if (process.platform === "win32") {
+          const reportPath = path.join(tmpDir, "runtime-report.txt");
+          const runtimeExe = path.join(tmpDir, "runtime-harness.exe");
+          const runtimeHarnessPath = path.join(tmpDir, "runtime-harness.nsi");
+          const fakeLocalAppData = path.join(tmpDir, "LocalAppData");
+          const missingUninstaller = path.join(tmpDir, "DeletedFolder", "Uninstall MemexPhotos.exe");
+          const existingUninstaller = path.join(tmpDir, "ExistingUninstaller.exe");
+          writeFileSync(existingUninstaller, "stub", "utf8");
+
+          // Replace ReadRegStr (so zero live HKCU keys are read or written) and map customInstallMode's page-PRE Abort
+          // to Return (because SilentInstall silent runs inside a Section where NSIS Abort terminates the Section).
+          const scratchRuntimeInclude = path.join(tmpDir, "runtime-installer.nsh");
+          writeFileSync(
+            scratchRuntimeInclude,
+            nsisInstallerScript({ app: "photos" })
+              .replaceAll(
+                'ReadRegStr $R1 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" UninstallString',
+                "StrCpy $R1 $simulatedUninstallString",
+              )
+              .replace(
+                "    !insertmacro memexApplyDefaultInstDir\n    Abort",
+                '    !insertmacro memexApplyDefaultInstDir\n    StrCpy $modeAborted "1"\n    Return',
+              )
+              .replace(
+                "    !insertmacro memexApplyDefaultInstDir\r\n    Abort",
+                '    !insertmacro memexApplyDefaultInstDir\r\n    StrCpy $modeAborted "1"\r\n    Return',
+              ),
+            "utf8",
+          );
+          const installUtilText = readFileSync(path.join(nsisIncludeDir, "installUtil.nsh"), "utf8");
+          const getInQuotesFn = installUtilText.slice(
+            installUtilText.indexOf("Function GetInQuotes"),
+            installUtilText.indexOf("!macroend", installUtilText.indexOf("!macro GetInQuotes")) + "!macroend".length,
+          );
+
+          const runtimeHarness = [
+            "Unicode true",
+            "SilentInstall silent",
+            "RequestExecutionLevel user",
+            `OutFile "${runtimeExe}"`,
+            '!include "LogicLib.nsh"',
+            `!addincludedir "${nsisIncludeDir}"`,
+            '!include "StrContains.nsh"',
+            '!define APP_FILENAME "MemexPhotos"',
+            '!define APP_EXECUTABLE_FILENAME "MemexPhotos.exe"',
+            '!define UNINSTALL_REGISTRY_KEY "Software\\MemexScratchUnused"',
+            "!define allowToChangeInstallationDirectory",
+            "Var perUserInstallationFolder",
+            "Var hasPerMachineInstallation",
+            "Var hasPerUserInstallation",
+            "Var isForceCurrentInstall",
+            "Var simulatedDParam",
+            "Var simulatedUninstallString",
+            "Var modeAborted",
+            "Var reportHandle",
+            'LangString uninstallFailed 1033 "Uninstall failed"',
+            "!macro GetDParameter outVar",
+            "  StrCpy ${outVar} $simulatedDParam",
+            "!macroend",
+            "!macro setInstallModePerUser",
+            '  ${if} $perUserInstallationFolder != ""',
+            "    StrCpy $INSTDIR $perUserInstallationFolder",
+            "  ${else}",
+            `    StrCpy $INSTDIR "${fakeLocalAppData}\\Programs\\\${APP_FILENAME}"`,
+            "  ${endIf}",
+            "  !insertmacro GetDParameter $R0",
+            '  ${If} $R0 != ""',
+            "    StrCpy $INSTDIR $R0",
+            "  ${EndIf}",
+            "!macroend",
+            getInQuotesFn,
+            "!define MUI_PAGE_CUSTOMFUNCTION_PRE instFilesPre",
+            "Function instFilesPre",
+            '  ${StrContains} $0 "${APP_FILENAME}" $INSTDIR',
+            '  ${If} $0 == ""',
+            '    StrCpy $INSTDIR "$INSTDIR\\${APP_FILENAME}"',
+            "  ${EndIf}",
+            "FunctionEnd",
+            `!include "${scratchRuntimeInclude}"`,
+            "!insertmacro customPageAfterChangeDir",
+            "Function runInstallModePagePre",
+            '  StrCpy $modeAborted "0"',
+            "  !insertmacro customInstallMode",
+            '  StrCpy $modeAborted "fell-through"',
+            "FunctionEnd",
+            'Section "ObservePaths"',
+            '  StrCpy $isForceCurrentInstall "0"',
+            `  FileOpen $reportHandle "${reportPath}" w`,
+            "  ; Case 1: fresh GUI install (customInit -> customInstallMode -> memexInstFilesPre)",
+            '  StrCpy $perUserInstallationFolder ""',
+            '  StrCpy $simulatedDParam ""',
+            "  !insertmacro customInit",
+            "  Call runInstallModePagePre",
+            "  Call ${MUI_PAGE_CUSTOMFUNCTION_PRE}",
+            '  FileWrite $reportHandle "fresh=$INSTDIR|aborted=$modeAborted|perMachine=$hasPerMachineInstallation|perUser=$hasPerUserInstallation|forceCurrent=$isForceCurrentInstall$\\r$\\n"',
+            "  ; Case 2: trailing backslash on zero-space folder is preserved without appending \\MemexPhotos",
+            '  StrCpy $INSTDIR "$LOCALAPPDATA\\Memex\\Programs\\Photos\\"',
+            "  Call ${MUI_PAGE_CUSTOMFUNCTION_PRE}",
+            '  FileWrite $reportHandle "trailing=$INSTDIR$\\r$\\n"',
+            "  ; Case 3: arbitrary parent folder chosen via Browse... delegates to instFilesPre",
+            `  StrCpy $INSTDIR "${path.join(tmpDir, "CustomParent")}"`,
+            "  Call ${MUI_PAGE_CUSTOMFUNCTION_PRE}",
+            '  FileWrite $reportHandle "custom=$INSTDIR$\\r$\\n"',
+            "  ; Case 4: existing HKCU InstallLocation upgrade path is preserved",
+            `  StrCpy $perUserInstallationFolder "${path.join(tmpDir, "ExistingInstall")}"`,
+            '  StrCpy $simulatedDParam ""',
+            "  !insertmacro customInit",
+            "  Call runInstallModePagePre",
+            '  FileWrite $reportHandle "upgrade=$INSTDIR$\\r$\\n"',
+            "  ; Case 5: explicit /D= override path is preserved",
+            '  StrCpy $perUserInstallationFolder ""',
+            `  StrCpy $simulatedDParam "${path.join(tmpDir, "CliOverride")}"`,
+            "  !insertmacro customInit",
+            "  Call runInstallModePagePre",
+            '  FileWrite $reportHandle "override=$INSTDIR$\\r$\\n"',
+            "  ; Case 6: stale UninstallString whose executable was already deleted continues cleanly",
+            `  StrCpy $simulatedUninstallString '"${missingUninstaller}" /currentuser'`,
+            "  StrCpy $R0 2",
+            "  SetErrors",
+            "  !insertmacro customUnInstallCheck",
+            '  FileWrite $reportHandle "staleRecovered=yes$\\r$\\n"',
+            "  FileClose $reportHandle",
+            "  ; Case 7 (negative): existing uninstaller returning non-zero exit code exits with error level 2",
+            `  StrCpy $simulatedUninstallString '"${existingUninstaller}" /currentuser'`,
+            "  ClearErrors",
+            "  StrCpy $R0 5",
+            "  !insertmacro customUnInstallCheck",
+            `  FileOpen $reportHandle "${reportPath}" a`,
+            '  FileWrite $reportHandle "shouldNotReachAfterQuit=bad$\\r$\\n"',
+            "  FileClose $reportHandle",
+            "SectionEnd",
+          ].join("\r\n");
+          writeFileSync(runtimeHarnessPath, runtimeHarness, "utf8");
+
+          const runtimeCompile = spawnSync(MAKENSIS_BIN!, ["-WX", runtimeHarnessPath], { encoding: "utf8" });
+          expect(runtimeCompile.status, `${runtimeCompile.stdout}\n${runtimeCompile.stderr}`).toBe(0);
+
+          const runResult = spawnSync(runtimeExe, ["/S"], { encoding: "utf8", shell: false });
+          expect(runResult.status).toBe(2);
+          const reportLines = readFileSync(reportPath, "utf8").trim().split(/\r?\n/);
+          const observed = Object.fromEntries(
+            reportLines.map((line) => {
+              const eq = line.indexOf("=");
+              return [line.slice(0, eq), line.slice(eq + 1)];
+            }),
+          );
+
+          expect(observed.fresh).toMatch(/\\Memex\\Programs\\Photos\|aborted=1\|perMachine=0\|perUser=1\|forceCurrent=0$/);
+          expect(observed.fresh).not.toContain("\\MemexPhotos|");
+          expect(observed.trailing).toMatch(/\\Memex\\Programs\\Photos\\?$/);
+          expect(observed.trailing).not.toContain("\\MemexPhotos");
+          expect(observed.custom).toBe(path.join(tmpDir, "CustomParent", "MemexPhotos"));
+          expect(observed.upgrade).toBe(path.join(tmpDir, "ExistingInstall"));
+          expect(observed.override).toBe(path.join(tmpDir, "CliOverride"));
+          expect(observed.staleRecovered).toBe("yes");
+          expect(observed.shouldNotReachAfterQuit).toBeUndefined();
+        }
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
 
   it("derives zero-space .app bundle names in electron-builder AppInfo while keeping spaced CFBundleDisplayName", () => {
     const req = createRequire(path.join(REPO_ROOT, "packages", "desktop", "examples", "hello", "package.json"));
