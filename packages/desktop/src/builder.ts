@@ -52,7 +52,7 @@ export const LINUX_PACMAN_DEPENDS = [
   "xdg-utils",
   "at-spi2-core",
   "libsecret",
-  "openssl-3",
+  "libssl.so=3-64",
   "icu",
 ] as const;
 

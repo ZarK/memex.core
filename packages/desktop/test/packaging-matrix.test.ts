@@ -11,9 +11,12 @@ import {
   LINUX_FORMATS,
   LINUX_PACMAN_DEPENDS,
   LINUX_RPM_DEPENDS,
+  PACMAN_DEPEND_PATTERN,
+  SERVICES_NSIS_INCLUDE,
   WAYLAND_OZONE_FLAG,
   appFolderName,
   builderConfig,
+  desktopAsset,
   executableName,
   installPaths,
   linuxAfterInstallScript,
@@ -94,10 +97,16 @@ describe("zero-space installation paths", () => {
     }
   });
 
-  it("generates per-user NSIS script with zero-space default install folder and conditional services hooks", () => {
+  it("generates per-user NSIS script with zero-space default install folder, wizard hooks, and conditional services hooks", () => {
     const script = nsisInstallerScript({ app: "photos" });
     expect(script).toContain('!define MEMEX_INSTALL_FOLDER "Photos"');
+    expect(script).toContain("!macro memexApplyDefaultInstDir");
     expect(script).toContain('StrCpy $INSTDIR "$LOCALAPPDATA\\Memex\\Programs\\${MEMEX_INSTALL_FOLDER}"');
+    expect(script).toContain("!macro customInit");
+    expect(script).toContain("!macro customInstallMode");
+    expect(script).toContain("Function memexInstFilesPre");
+    expect(script).toContain("!macro customPageAfterChangeDir");
+    expect(script).toContain("!macro customUnInstallCheck");
     expect(script).toContain("!insertmacro GetDParameter $R0");
     expect(script).toContain('${if} ${FileExists} "$INSTDIR\\resources\\services\\services.json"');
 
@@ -106,7 +115,9 @@ describe("zero-space installation paths", () => {
       oneClick: false,
       perMachine: false,
       allowElevation: false,
+      allowToChangeInstallationDirectory: true,
       shortcutName: "Memex Photos",
+      include: desktopAsset(SERVICES_NSIS_INCLUDE),
     });
     expect(config.mac).toMatchObject({
       executableName: "MemexPhotos",
@@ -120,6 +131,81 @@ describe("zero-space installation paths", () => {
     expect(homeConfig.linux.executableName).toBe("memex");
     expect(homeConfig.win.extraResources).toEqual([{ from: "build/cli-shims/win32", to: "bin", filter: ["memex.exe"] }]);
     expect(homeConfig.linux.extraResources).toEqual([{ from: "build/cli-shims/linux", to: "bin", filter: ["memex"] }]);
+  });
+
+  it("aligns NSIS wizard hooks with electron-builder templates, preserves error-level 2 on real uninstall failure, and rejects invalid install folders", () => {
+    const script = nsisInstallerScript({ app: "photos" });
+
+    // Balanced NSIS preprocessor and LogicLib blocks so makensis -WX compiles cleanly.
+    const countMatches = (pattern: RegExp) => (script.match(pattern) ?? []).length;
+    expect(countMatches(/^\s*!macro\s+\w+/gm)).toBe(countMatches(/^\s*!macroend\b/gm));
+    expect(countMatches(/^\s*Function\s+\w+/gm)).toBe(countMatches(/^\s*FunctionEnd\b/gm));
+    expect(countMatches(/^\s*!if(?:n?def)\s+\w+/gm)).toBe(countMatches(/^\s*!endif\b/gm));
+    expect(countMatches(/^\s*\$\{(?:If|if|ifNot)\b/gm)).toBe(countMatches(/^\s*\$\{(?:EndIf|endIf)\}/gm));
+
+    // Verify exact hook integration points against installed app-builder-lib NSIS templates.
+    const req = createRequire(path.join(REPO_ROOT, "packages", "desktop", "examples", "hello", "package.json"));
+    const appBuilderPkg = req.resolve("app-builder-lib/package.json");
+    const nsisTemplatesDir = path.join(path.dirname(appBuilderPkg), "templates", "nsis");
+    const multiUserUi = readFileSync(path.join(nsisTemplatesDir, "multiUserUi.nsh"), "utf8");
+    const assistedInstaller = readFileSync(path.join(nsisTemplatesDir, "assistedInstaller.nsh"), "utf8");
+    const installUtil = readFileSync(path.join(nsisTemplatesDir, "include", "installUtil.nsh"), "utf8");
+
+    expect(multiUserUi).toContain("!insertmacro customInstallMode");
+    expect(assistedInstaller).toContain("Function instFilesPre");
+    expect(assistedInstaller).toContain("!insertmacro customPageAfterChangeDir");
+    expect(installUtil).toContain("!insertmacro customUnInstallCheck");
+
+    // customInstallMode must re-apply memexApplyDefaultInstDir AFTER setInstallModePerUser and Abort PAGE_INSTALL_MODE
+    // in installer builds, while forcing current-user mode without installer-only macros in uninstaller builds.
+    const installModeBlock = script.slice(
+      script.indexOf("!macro customInstallMode"),
+      script.indexOf("!macroend", script.indexOf("!macro customInstallMode")) + "!macroend".length,
+    );
+    const setPerUserIdx = installModeBlock.indexOf("!insertmacro setInstallModePerUser");
+    const applyDefaultIdx = installModeBlock.indexOf("!insertmacro memexApplyDefaultInstDir");
+    const abortIdx = installModeBlock.indexOf("Abort");
+    expect(setPerUserIdx).toBeGreaterThan(0);
+    expect(applyDefaultIdx).toBeGreaterThan(setPerUserIdx);
+    expect(abortIdx).toBeGreaterThan(applyDefaultIdx);
+    expect(installModeBlock).toContain("!ifndef BUILD_UNINSTALLER");
+    expect(installModeBlock).toContain('StrCpy $isForceCurrentInstall "1"');
+
+    // customPageAfterChangeDir must preserve both \<Folder> and \<Folder>\ without appending \<APP_FILENAME>,
+    // while keeping Call instFilesPre referenced for arbitrary parent directories (avoiding makensis -WX warnings).
+    const afterChangeDirBlock = script.slice(
+      script.indexOf("!macro customPageAfterChangeDir"),
+      script.indexOf("!macroend", script.indexOf("!macro customPageAfterChangeDir")) + "!macroend".length,
+    );
+    expect(afterChangeDirBlock).toContain("!ifdef allowToChangeInstallationDirectory");
+    expect(afterChangeDirBlock).toContain('${If} $0 != "\\${MEMEX_INSTALL_FOLDER}"');
+    expect(afterChangeDirBlock).toContain('${AndIf} $3 != "\\${MEMEX_INSTALL_FOLDER}\\"');
+    expect(afterChangeDirBlock).toContain("Call instFilesPre");
+    expect(afterChangeDirBlock).toContain("!undef MUI_PAGE_CUSTOMFUNCTION_PRE");
+    expect(afterChangeDirBlock).toContain("!define MUI_PAGE_CUSTOMFUNCTION_PRE memexInstFilesPre");
+
+    // customUnInstallCheck must tolerate a deleted old uninstaller on disk, capture IfErrors before ReadRegStr,
+    // and fail loudly with error level 2 (no false-success coercion) when an existing uninstaller exits non-zero.
+    const uninstallCheckBlock = script.slice(
+      script.indexOf("!macro customUnInstallCheck"),
+      script.indexOf("!macroend", script.indexOf("!macro customUnInstallCheck")) + "!macroend".length,
+    );
+    const ifErrorsIdx = uninstallCheckBlock.indexOf("IfErrors 0 +2");
+    const readRegIdx = uninstallCheckBlock.indexOf("ReadRegStr $R1 SHELL_CONTEXT");
+    expect(ifErrorsIdx).toBeGreaterThan(0);
+    expect(readRegIdx).toBeGreaterThan(ifErrorsIdx);
+    expect(uninstallCheckBlock).toContain('${AndIfNot} ${FileExists} "$R1"');
+    expect(uninstallCheckBlock).toContain("${ElseIf} $R0 != 0");
+    expect(uninstallCheckBlock).toContain("SetErrorLevel 2");
+    expect(uninstallCheckBlock).toContain("Quit");
+
+    // Negative cases: nsisInstallerScript rejects unsafe or spaced app ids and install folders.
+    for (const badApp of ["", "Photos", "photos app", "../photos", "photos/sub"]) {
+      expect(() => nsisInstallerScript({ app: badApp })).toThrow();
+    }
+    for (const badFolder of ["", "Memex Photos", "../Photos", "Photos\\Sub", 'Photos"\nQuit']) {
+      expect(() => nsisInstallerScript({ app: "photos", installFolder: badFolder })).toThrow();
+    }
   });
 
   it("derives zero-space .app bundle names in electron-builder AppInfo while keeping spaced CFBundleDisplayName", () => {
@@ -689,8 +775,10 @@ describe("macOS Intel V8 entitlements and Linux OpenSSL 3 / ICU dependencies", (
   it("includes OpenSSL 3 and ICU in default RPM/pacman dependencies and merges optional linuxDepends without dropping defaults", () => {
     expect(LINUX_RPM_DEPENDS).toContain("(openssl3-libs or openssl-libs < 1:4)");
     expect(LINUX_RPM_DEPENDS).toContain("libicu");
-    expect(LINUX_PACMAN_DEPENDS).toContain("openssl-3");
+    expect(LINUX_PACMAN_DEPENDS).toContain("libssl.so=3-64");
+    expect(LINUX_PACMAN_DEPENDS).not.toContain("openssl-3");
     expect(LINUX_PACMAN_DEPENDS).toContain("icu");
+    expect(PACMAN_DEPEND_PATTERN.test("libssl.so=3-64")).toBe(true);
 
     // Negative case: omitting linuxDepends (or passing an empty object) preserves all existing defaults + OpenSSL 3 / ICU.
     const defaultConfig = builderConfig({ app: "photos", productName: "Memex Photos", files: ["main.mjs"] }) as Record<string, any>;
@@ -718,7 +806,7 @@ describe("macOS Intel V8 entitlements and Linux OpenSSL 3 / ICU dependencies", (
       "xdg-utils",
       "at-spi2-core",
       "libsecret",
-      "openssl-3",
+      "libssl.so=3-64",
       "icu",
     ]);
 
@@ -744,7 +832,7 @@ describe("macOS Intel V8 entitlements and Linux OpenSSL 3 / ICU dependencies", (
       linuxDepends: {
         deb: ["ffmpeg", "libsecret-1-0", "libimage-exiftool-perl", "libssl3t64 | libssl3", "ffmpeg"],
         rpm: ["(ffmpeg-free or ffmpeg)", "libicu", "perl-Image-ExifTool", "(ffmpeg-free or ffmpeg)"],
-        pacman: ["ffmpeg", "openssl-3", "icu", "perl-image-exiftool", "ffmpeg"],
+        pacman: ["ffmpeg", "libssl.so=3-64", "icu", "perl-image-exiftool", "ffmpeg"],
       },
     }) as Record<string, any>;
 
@@ -789,7 +877,8 @@ describe("macOS Intel V8 entitlements and Linux OpenSSL 3 / ICU dependencies", (
         x64: { filename: "Memex.Photos-1.0.0-linux-x64.pkg.tar.zst", sha256: "b".repeat(64) },
       },
     });
-    expect(defaultPkgbuild).toContain("'openssl-3' 'icu'");
+    expect(defaultPkgbuild).toContain("'libssl.so=3-64' 'icu'");
+    expect(defaultPkgbuild).not.toContain("'openssl-3'");
 
     const mergedPkgbuild = generatePkgbuild({
       app: "photos",
@@ -804,10 +893,11 @@ describe("macOS Intel V8 entitlements and Linux OpenSSL 3 / ICU dependencies", (
         x64: { filename: "Memex.Photos-1.0.0-linux-x64.pkg.tar.zst", sha256: "b".repeat(64) },
       },
     });
-    expect(mergedPkgbuild).toContain("'openssl-3' 'icu' 'ffmpeg' 'perl-image-exiftool'");
+    expect(mergedPkgbuild).toContain("'libssl.so=3-64' 'icu' 'ffmpeg' 'perl-image-exiftool'");
+    expect(mergedPkgbuild).not.toContain("'openssl-3'");
   });
 
-  it("rejects empty, flag-prefixed, multiline, and shell-metacharacter entries in linuxDepends", () => {
+  it("rejects empty, flag-prefixed, multiline, malformed-version, and shell-metacharacter entries in linuxDepends", () => {
     for (const bad of ["", "   ", "--after-install=/tmp/evil", "-d", "ffmpeg\nMaintainer: evil@example.org", "ffmpeg\u0000", "ffmpeg; id", "$(id)"]) {
       expect(() =>
         builderConfig({ app: "photos", productName: "Memex Photos", files: ["main.mjs"], linuxDepends: { deb: [bad] } }),
@@ -818,6 +908,26 @@ describe("macOS Intel V8 entitlements and Linux OpenSSL 3 / ICU dependencies", (
       expect(() =>
         builderConfig({ app: "photos", productName: "Memex Photos", files: ["main.mjs"], linuxDepends: { pacman: [bad] } }),
       ).toThrow(/Invalid pacman dependency/);
+    }
+    for (const badPacman of ["libssl.so=", "=3-64", "libssl.so==3-64", "--overwrite=*", "libssl.so=3-64; id"]) {
+      expect(() =>
+        builderConfig({ app: "photos", productName: "Memex Photos", files: ["main.mjs"], linuxDepends: { pacman: [badPacman] } }),
+      ).toThrow(/Invalid pacman dependency/);
+      expect(() =>
+        generatePkgbuild({
+          app: "photos",
+          productName: "Memex Photos",
+          version: "1.0.0",
+          description: "Local-first photo library",
+          homepage: "https://memex.to/photos",
+          artifactBase: "Memex.Photos",
+          releaseUrlBase: "https://example.test/releases/download/v1.0.0",
+          depends: [badPacman],
+          artifacts: {
+            x64: { filename: "Memex.Photos-1.0.0-linux-x64.pkg.tar.zst", sha256: "c".repeat(64) },
+          },
+        }),
+      ).toThrow(/Invalid Arch dependency name/);
     }
     expect(() =>
       generatePkgbuild({
@@ -855,6 +965,7 @@ describe("macOS Intel V8 entitlements and Linux OpenSSL 3 / ICU dependencies", (
     expect(shippedBuild.LINUX_DEB_DEPENDS).toEqual(LINUX_DEB_DEPENDS);
     expect(shippedBuild.LINUX_RPM_DEPENDS).toEqual(LINUX_RPM_DEPENDS);
     expect(shippedBuild.LINUX_PACMAN_DEPENDS).toEqual(LINUX_PACMAN_DEPENDS);
+    expect(shippedBuild.nsisInstallerScript({ app: "photos" })).toBe(nsisInstallerScript({ app: "photos" }));
     expect(existsSync(shippedBuild.macEntitlements("-"))).toBe(true);
     expect(existsSync(shippedBuild.macEntitlements("Developer ID Application: Example"))).toBe(true);
     expect(readFileSync(shippedBuild.macEntitlements("-"), "utf8")).toContain(
