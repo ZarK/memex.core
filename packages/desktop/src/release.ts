@@ -230,7 +230,9 @@ export function generatePkgbuild(input: PkgbuildInput): string {
   const license = assertSingleLine(input.license ?? "MIT", "license");
   const depends = input.depends ?? LINUX_PACMAN_DEPENDS;
   for (const dep of depends) {
-    if (!/^[a-z0-9@._+-]+$/i.test(dep)) throw new Error(`Invalid Arch dependency name: ${dep}`);
+    if (!/^[a-z0-9@._+][a-z0-9@._+-]*(?:(?:>=|<=|=|>|<)[a-z0-9@._+:-]+)?$/i.test(dep)) {
+      throw new Error(`Invalid Arch dependency name: ${dep}`);
+    }
   }
 
   const x64 = input.artifacts.x64 ? validatePkgbuildArtifact(input.artifacts.x64, input.artifactBase, "x64") : undefined;

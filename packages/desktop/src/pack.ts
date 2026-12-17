@@ -268,6 +268,7 @@ export async function pack(options: PackOptions): Promise<PackResult> {
       const releaseUrlBase = builder.updates
         ? `https://github.com/${builder.updates.owner}/${builder.updates.repo}/releases/download/v${version}`
         : `${homepage.replace(/\/+$/, "")}/releases/download/v${version}`;
+      const pacmanDepends = (builtConfig.pacman as { depends?: readonly string[] } | undefined)?.depends;
       const written = writePkgbuild(release, {
         app: builder.app,
         productName: builder.productName,
@@ -278,6 +279,7 @@ export async function pack(options: PackOptions): Promise<PackResult> {
         artifactBase: base,
         releaseUrlBase,
         linuxExecutableName: builder.linuxExecutableName,
+        depends: pacmanDepends,
       });
       pkgbuild = written.outputPath;
       log(`Wrote PKGBUILD (${written.arches.join(", ")}) to ${written.outputPath}`);

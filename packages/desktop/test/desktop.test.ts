@@ -311,14 +311,16 @@ describe("builder config", () => {
     expect(config.mac.entitlements).toBe(config.mac.entitlementsInherit);
     const adhoc = readFileSync(config.mac.entitlements, "utf8");
     expect(adhoc).toContain("<key>com.apple.security.cs.allow-jit</key>");
+    expect(adhoc).toContain("<key>com.apple.security.cs.allow-unsigned-executable-memory</key>");
     expect(adhoc).toContain("<key>com.apple.security.cs.disable-library-validation</key>");
-    expect(adhoc).not.toContain("<key>com.apple.security.cs.allow-dyld-environment-variables</key>");
+    expect(adhoc).not.toContain("allow-dyld-environment-variables");
     const signed = (builderConfig({ app: "photos", productName: "Memex Photos", files: [], macIdentity: "Developer ID Application: Example" }) as Record<string, any>).mac;
     expect(signed).toMatchObject({ identity: "Developer ID Application: Example", hardenedRuntime: true });
     const signedText = readFileSync(signed.entitlements, "utf8");
     expect(signedText).toContain("<key>com.apple.security.cs.allow-jit</key>");
+    expect(signedText).toContain("<key>com.apple.security.cs.allow-unsigned-executable-memory</key>");
     expect(signedText).not.toContain("<key>com.apple.security.cs.disable-library-validation</key>");
-    expect(signedText).not.toContain("<key>com.apple.security.cs.allow-dyld-environment-variables</key>");
+    expect(signedText).not.toContain("allow-dyld-environment-variables");
     expect(config.linux.target.map((t: { target: string }) => t.target)).toEqual(["AppImage", "deb", "rpm", "pacman"]);
     expect(config.linux.executableName).toBe("memex-photos");
     expect(config.linux.executableArgs).toEqual(["--ozone-platform-hint=auto"]);
