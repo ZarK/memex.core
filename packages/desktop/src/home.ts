@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { appFolderName } from "./builder.js";
+import { APP_FOLDERS, isAppId, memexPaths } from "@tjalve/memex-storage";
 
 /** The folders of an app that the shell uses: memexPaths() of @tjalve/memex-storage, or the app's own. */
 export interface ShellPaths {
@@ -90,26 +90,8 @@ export interface DesktopUserDataPathOptions {
   home?: string;
 }
 
-function isAbsoluteFor(p: path.PlatformPath, value: string): boolean {
-  if (p === path.win32) {
-    return /^[A-Za-z]:[\\/]/.test(value) || /^[\\/]{2}[^\\/]/.test(value);
-  }
-  return p.isAbsolute(value);
-}
-
-function cleanPath(p: path.PlatformPath, value: string): string {
-  let out = p.normalize(value);
-  const root = p.parse(out).root;
-  while (out.length > root.length && (out.endsWith(p.sep) || (p === path.win32 && out.endsWith("/")))) {
-    out = out.slice(0, -1);
-  }
-  return out;
-}
-
-function optionalAbsolute(p: path.PlatformPath, value: string | undefined): string | undefined {
-  if (!value || !isAbsoluteFor(p, value)) return undefined;
-  return cleanPath(p, value);
-}
+const APP_ID_PATTERN = /^[a-z][a-z0-9]*$/;
+const FOLDER_PATTERN = /^[A-Za-z][A-Za-z0-9]*$/;
 
 /**
  * Returns the unified cross-platform Electron `userData` directory inside the shared Memex local directory:
@@ -117,34 +99,43 @@ function optionalAbsolute(p: path.PlatformPath, value: string | undefined): stri
  * - macOS: `~/Library/Application Support/Memex/<App>/Desktop`
  * - Linux: `${XDG_STATE_HOME:-~/.local/state}/memex/<app>/desktop`
  *
- * When `MEMEX_LOCAL_ROOT` is set, returns `<MEMEX_LOCAL_ROOT>/<App>/Desktop` to match `@tjalve/memex-storage`.
+ * Delegates platform local-root resolution (including `MEMEX_LOCAL_ROOT`) to `@tjalve/memex-storage`.
  */
 export function desktopUserDataPath(app: string, options: DesktopUserDataPathOptions = {}): string {
-  const folder = appFolderName({ app, installFolder: options.installFolder });
+  if (!APP_ID_PATTERN.test(app)) {
+    throw new Error(`The app id ${app} must be lower case letters and digits.`);
+  }
+  let folder: string;
+  if (options.installFolder !== undefined) {
+    if (!FOLDER_PATTERN.test(options.installFolder)) {
+      throw new Error(`The install folder "${options.installFolder}" must contain only ASCII letters and digits with no spaces.`);
+    }
+    folder = options.installFolder;
+  } else if (isAppId(app)) {
+    folder = APP_FOLDERS[app];
+  } else {
+    folder = app[0]!.toUpperCase() + app.slice(1);
+  }
   const platform = options.platform ?? process.platform;
   const p = pathApi(platform);
   const env = options.env ?? process.env;
-  const rawHome = options.home ?? os.homedir();
-  if (!rawHome || !isAbsoluteFor(p, rawHome)) {
-    throw new Error(`home must be an absolute path: ${rawHome}`);
-  }
-  const home = cleanPath(p, rawHome);
-
-  const rawLocalRoot = env.MEMEX_LOCAL_ROOT;
-  if (rawLocalRoot) {
-    if (!isAbsoluteFor(p, rawLocalRoot)) {
-      throw new Error(`MEMEX_LOCAL_ROOT must be an absolute path: ${rawLocalRoot}`);
-    }
-    return p.join(cleanPath(p, rawLocalRoot), folder, "Desktop");
-  }
-
-  if (platform === "win32") {
-    const local = optionalAbsolute(p, env.LOCALAPPDATA) ?? p.join(home, "AppData", "Local");
-    return p.join(local, "Memex", folder, "Desktop");
+  const home = options.home ?? os.homedir();
+  const hasLocalRoot = typeof env.MEMEX_LOCAL_ROOT === "string" && env.MEMEX_LOCAL_ROOT !== "";
+  const base = memexPaths({
+    app: isAppId(app) ? app : "photos",
+    platform,
+    env: {
+      LOCALAPPDATA: env.LOCALAPPDATA,
+      XDG_STATE_HOME: env.XDG_STATE_HOME,
+      MEMEX_LOCAL_ROOT: env.MEMEX_LOCAL_ROOT,
+    },
+    home,
+  });
+  if (hasLocalRoot || platform === "win32") {
+    return p.join(p.dirname(p.dirname(base.state)), folder, "Desktop");
   }
   if (platform === "darwin") {
-    return p.join(home, "Library", "Application Support", "Memex", folder, "Desktop");
+    return p.join(p.dirname(base.state), folder, "Desktop");
   }
-  const xdgState = optionalAbsolute(p, env.XDG_STATE_HOME) ?? p.join(home, ".local", "state");
-  return p.join(xdgState, "memex", app, "desktop");
+  return p.join(p.dirname(p.dirname(base.state)), app, "desktop");
 }

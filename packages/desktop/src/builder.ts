@@ -153,7 +153,7 @@ export interface BuilderOptions {
 const APP = /^[a-z][a-z0-9]*$/;
 const FOLDER = /^[A-Za-z][A-Za-z0-9]*$/;
 const LINUX_EXEC = /^[a-z][a-z0-9-]*$/;
-const MAC_PRODUCT_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._()+-]*$/;
+const UNSAFE_PRODUCT_NAME = /[\\/\0\r\n]/;
 
 /** A file of this package's assets. */
 export function desktopAsset(name: string): string {
@@ -222,8 +222,8 @@ function macProductName(options: Pick<BuilderOptions, "app" | "installFolder"> &
   assertAppId(options.app);
   if (options.productName !== undefined) {
     const trimmed = options.productName.trim();
-    if (!MAC_PRODUCT_NAME.test(trimmed)) {
-      throw new Error(`The macOS product name "${options.productName}" contains unsupported characters.`);
+    if (trimmed === "" || trimmed === "." || trimmed === ".." || UNSAFE_PRODUCT_NAME.test(trimmed)) {
+      throw new Error(`The product name "${options.productName}" must not be empty or contain path separators.`);
     }
     return trimmed;
   }
@@ -232,7 +232,10 @@ function macProductName(options: Pick<BuilderOptions, "app" | "installFolder"> &
   return options.app === "home" ? "Memex" : `Memex ${spaced}`;
 }
 
-/** Standard macOS bundle name ("Memex Photos.app", or "Memex.app" for home). */
+/**
+ * Standard macOS bundle name ("Memex Photos.app", or "Memex.app" for home).
+ * Pass `productName` when the app's display name differs from the default derived from `app` / `installFolder`.
+ */
 export function macAppBundleName(options: Pick<BuilderOptions, "app" | "installFolder"> & Partial<Pick<BuilderOptions, "productName">>): string {
   return `${macProductName(options)}.app`;
 }
@@ -263,7 +266,10 @@ export interface DesktopInstallPaths {
   linuxWmClass: string;
 }
 
-/** Computes installation paths and launcher identifiers for an app across Windows, macOS, and Linux. */
+/**
+ * Computes installation paths and launcher identifiers for an app across Windows, macOS, and Linux.
+ * Pass `productName` when reading macOS fields for an app whose display name differs from the default derived from `app` / `installFolder`.
+ */
 export function installPaths(
   options: Pick<BuilderOptions, "app" | "installFolder" | "linuxExecutableName"> & Partial<Pick<BuilderOptions, "productName">>,
 ): DesktopInstallPaths {
@@ -457,9 +463,10 @@ export function builderConfig(options: BuilderOptions): Record<string, unknown> 
     ...(options.linuxScripts?.appArmorProfile ? { appArmorProfile: options.linuxScripts.appArmorProfile } : {}),
   };
 
+  const productName = paths.macExecutable;
   const config: Record<string, unknown> = {
     appId: `to.memex.${options.app}`,
-    productName: options.productName,
+    productName,
     copyright: options.copyright,
     asar: true,
     asarUnpack: options.asarUnpack ?? [],
@@ -501,7 +508,7 @@ export function builderConfig(options: BuilderOptions): Record<string, unknown> 
       deleteAppDataOnUninstall: false,
       createDesktopShortcut: true,
       createStartMenuShortcut: true,
-      shortcutName: options.productName,
+      shortcutName: productName,
       // Sets the default per-user zero-space install folder (%LOCALAPPDATA%\Memex\Programs\<Folder>) and runs shared services hooks when bundled.
       include: options.nsisInclude ?? desktopAsset(SERVICES_NSIS_INCLUDE),
     },
@@ -511,7 +518,7 @@ export function builderConfig(options: BuilderOptions): Record<string, unknown> 
       // so Finder and /Applications match Memex Node.app and macOS conventions.
       executableName: paths.macExecutable,
       extendInfo: {
-        CFBundleDisplayName: options.productName,
+        CFBundleDisplayName: productName,
       },
       category: "public.app-category.productivity",
       // Until a Developer ID is chosen, the whole bundle gets an ad-hoc signature after the fuses are set. Setting the
