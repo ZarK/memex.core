@@ -31,7 +31,7 @@ A failed call throws a `SurfaceError` (from `@tjalve/memex-surfaces`) with Node'
 2. Otherwise, under the launch lock (`launch.lock` in the service's `state` folder), an older copy that runs gets `POST /v1/drain`: it gives up its single-instance lock and stops when its held work ends.
 3. The newest copy is started detached, and the launcher waits until the app record names a process that answers `GET /health`, at most 10 s.
 
-Installed copies are in `<services>/<app>/<version>/service.json` (`memex.service/1`); `servicesFolder()` gives the folder, and `MEMEX_SERVICES_DIR` overrides it. Options: `apps`, `state`, `services`, `copies` (for example a copy that an app carries), `env`, `timeoutMs`, `log`.
+Installed copies live at the stable path `<services>/<app>/service.json` (`memex.service/1`); legacy `<services>/<app>/<version>/service.json` folders are also accepted until migrated. `servicesFolder()` gives the folder, and `MEMEX_SERVICES_DIR` overrides it. Options: `apps`, `state`, `services`, `copies` (for example a copy that an app carries), `env`, `timeoutMs`, `log`.
 
 ## Headless tools
 

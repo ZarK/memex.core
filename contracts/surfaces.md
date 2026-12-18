@@ -167,14 +167,15 @@ Each installed copy of a service has its own folder in the `services` folder:
 |---|---|---|
 | `%LOCALAPPDATA%\Memex\Services` | `~/Library/Application Support/Memex/Services` | `$XDG_DATA_HOME/memex/services` |
 
-`MEMEX_SERVICES_DIR` overrides it, and must be absolute. The layout is `<services>/<app>/<version>/`, for example `<services>/node/1.0.0/`. The installers put the copies there. Each version folder holds `service.json`:
+`MEMEX_SERVICES_DIR` overrides it, and must be absolute. Each service uses a **single stable executable path** `<services>/<app>/<binary>` (for example `<services>/node/memex-node.exe` on Windows, `<services>/node/memex-node` on macOS/Linux) so OS firewall rules, macOS Local Network privacy permissions, LaunchAgents, and Linux `systemd --user` / AppArmor rules never break or re-prompt on upgrades. Version metadata lives inside `<services>/<app>/service.json`:
 
 ```json
 { "format": "memex.service/1", "app": "node", "version": "1.0.0", "command": "memex-node.exe", "args": [] }
 ```
 
-- `version` is a semantic version and is the same as the folder name. `app` is the same as the parent folder name.
-- `command` is a path inside the version folder. `args` is optional.
+- `version` is a semantic version recording the installed version. `app` is the same as the service folder name.
+- `command` is a path inside the service folder. `args` is optional.
+- For backwards compatibility during migration, launchers also accept legacy versioned subfolders `<services>/<app>/<version>/service.json` (where `version` matches the subfolder name), preferring the stable path when versions are equal.
 - A folder that breaks one of these rules, a link (for the folder or the command), or a missing command is left out. The launcher does not follow links.
 - The program that wrote the app record (`executable` with `version`) is a copy too, and so is a copy that an app passes to the launcher. When a `service.json` is beside that program, it must name the same app, the same version, and that program as `command`, and its `args` are used; otherwise the record's copy is left out. Without a `service.json`, the launcher uses `record.args` when present and non-empty. When neither `service.json` nor `record.args` supplies arguments, a bare language runtime (`node`, `dotnet`, `python`, `python3`, `pwsh`, `powershell`, `cmd`, `sh`, or `bash`, case-insensitive, with or without `.exe`) is left out so the launcher never starts an interactive runtime REPL; other standalone programs start without arguments.
 
@@ -183,12 +184,12 @@ Each installed copy of a service has its own folder in the `services` folder:
 Every Memex app installer carries Memex.Node and Memex.User (`@tjalve/memex-desktop` packs them; see its README, "Shared services"):
 
 - The app pins each service in `services.json` (`memex.services/1`): its version and, for each target (`win-x64`, `osx-arm64`, `linux-x64`), the archive and its SHA-256. The pack checks each archive and puts the unpacked copy in `<resources>/services/<app>/<version>/`.
-- The installer (on Windows) and every start of the app copy the carried versions into the `services` folder under the lock `services.lock` in that folder. A version folder is copied beside its place as `.partial-<version>-<random>`, checked file by file, and renamed into place, so a launcher sees a whole copy or none. A version is not copied when two newer versions are installed.
+- The installer (on Windows) and every start of the app install the carried versions into the stable path `<services>/<app>/` under the lock `services.lock` in that folder. Upgrades are monotonic: an older app never downgrades a newer installed service (`compareVersions(incoming, installed) < 0` is a no-op). When `incoming > installed` (or migrating from a legacy versioned layout `<services>/<app>/<version>/`), the copy is staged into `<services>/<app>.staging`, checked file by file, any running copy in `<services>/<app>` is drained via `POST /v1/drain`, and `<services>/<app>` is atomically swapped via a backup directory with automatic rollback if the swap fails.
 - Each app that carries the services has `<services>/clients/<app>.json` (`memex.services-client/1`) with its program. An entry whose program is gone is removed (an app removed without an uninstaller, such as a macOS app moved to the Trash).
-- The two newest versions of each service stay; older versions are removed, unless their program runs.
+- Legacy `<services>/<app>/<version>/` subfolders are removed cleanly when migrated to the stable path.
 - The uninstaller removes the app's entry. When no app is left, each service that runs from the folder gets `POST /v1/drain` and is waited for, and the service folders and the `services` folder are removed. An update keeps them.
 - The `services` folder must be outside the Memex folder (`~/Memex` or `MEMEX_HOME`) and the pack store. Installers and uninstallers never touch either.
-- The `services` folder has the marker `memex-services.json` (`{ "format": "memex.services-folder/1" }`), written when the folder is new or empty. An installer refuses a folder that holds other files and has no marker, and an uninstaller changes nothing in it. A folder in it is a service only when it holds nothing but `<version>/` folders whose `service.json` names that service and version (and `.partial-*` or `.removing-*` leftovers). Installers and uninstallers never change or remove anything else, and the `services` folder is removed only when nothing else is in it.
+- The `services` folder has the marker `memex-services.json` (`{ "format": "memex.services-folder/1" }`), written when the folder is new or empty. An installer refuses a folder that holds other files and has no marker, and an uninstaller changes nothing in it. A folder in it is a service only when it holds a valid root `service.json` naming that service (stable layout), or nothing but `<version>/` folders whose `service.json` names that service and version (legacy layout, plus `.partial-*` or `.removing-*` leftovers). Installers and uninstallers never change or remove anything else, and the `services` folder is removed only when nothing else is in it.
 
 ### Starting a service
 
