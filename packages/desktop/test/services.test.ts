@@ -1,12 +1,13 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { probe } from "@tjalve/memex-node-client";
 import { builderConfig } from "../src/builder.js";
 import {
-  KEEP_VERSIONS,
   SERVICES_BUNDLE_FORMAT,
   installServices,
   pinServices,
@@ -116,32 +117,165 @@ describe("services.json and staging", () => {
 });
 
 describe("the services folder", () => {
-  it("installs the carried copies once, lists the app as a client, and a second app reuses them", async () => {
+  it("installs the carried copies into stable paths, lists the app as a client, and a second app reuses them", async () => {
     const { root, env, services } = scratch();
     const resources = resourcesWith(root, { node: "0.1.0", user: "0.1.0" });
     const hello = program(root, "hello");
     const first = await installServices({ resources, services, env, client: { app: "hello", productName: "Memex Hello", version: "0.1.0", program: hello } });
     expect(first!.copies.map((c) => `${c.app} ${c.action}`)).toEqual(["node installed", "user installed"]);
-    expect(readFileSync(path.join(services, "user", "0.1.0", "lib", "part.txt"), "utf8")).toBe("a part");
+    expect(readFileSync(path.join(services, "user", "lib", "part.txt"), "utf8")).toBe("a part");
+    expect(readFileSync(path.join(services, "node", "memex-node.exe"), "utf8")).toBe("node 0.1.0");
+    expect(JSON.parse(readFileSync(path.join(services, "node", "service.json"), "utf8")).version).toBe("0.1.0");
+    expect(existsSync(path.join(services, "node", "0.1.0"))).toBe(false);
 
     const two = program(root, "hellotwo");
     const second = await installServices({ resources, services, env, client: { app: "hellotwo", productName: "Memex Hello Two", version: "0.1.0", program: two } });
     expect(second!.copies.map((c) => c.action)).toEqual(["present", "present"]);
     expect(second!.clients).toEqual(["hello", "hellotwo"]);
-    expect(readdirSync(path.join(services, "node"))).toEqual(["0.1.0"]);
+    expect(readdirSync(path.join(services, "node")).sort()).toEqual(["lib", "memex-node.exe", "service.json"]);
   });
 
-  it("keeps the newest two versions and does not install a version older than both", async () => {
+  it("upgrades in place at the exact same stable path and refuses downgrades (monotonic version safety)", async () => {
     const { root, env, services } = scratch();
     const client = { app: "hello", productName: "Memex Hello", version: "0.1.0", program: program(root, "hello") };
+    const stableBinary = path.join(services, "user", "memex-user.exe");
     for (const version of ["1.0.0", "1.1.0", "1.2.0"]) {
-      await installServices({ resources: resourcesWith(root, { user: version }), services, env, client });
+      const res = await installServices({ resources: resourcesWith(root, { user: version }), services, env, client });
+      expect(res!.copies[0]!.action).toBe("installed");
+      expect(readFileSync(stableBinary, "utf8")).toBe(`user ${version}`);
+      expect(JSON.parse(readFileSync(path.join(services, "user", "service.json"), "utf8")).version).toBe(version);
     }
-    expect(KEEP_VERSIONS).toBe(2);
-    expect(servicesStatus({ services, env }).installed.user).toEqual(["1.2.0", "1.1.0"]);
+    expect(servicesStatus({ services, env }).installed.user).toEqual(["1.2.0"]);
+    expect(readdirSync(services).some((n) => n.endsWith(".staging") || n.includes(".backup-"))).toBe(false);
+
     const old = await installServices({ resources: resourcesWith(root, { user: "1.0.0" }), services, env, client });
     expect(old!.copies[0]!.action).toBe("skipped");
-    expect(servicesStatus({ services, env }).installed.user).toEqual(["1.2.0", "1.1.0"]);
+    expect(servicesStatus({ services, env }).installed.user).toEqual(["1.2.0"]);
+    expect(readFileSync(stableBinary, "utf8")).toBe("user 1.2.0");
+  });
+
+  it("migrates legacy versioned directories to the stable path and preserves monotonic safety", async () => {
+    const { root, env, services } = scratch();
+    const client = { app: "hello", productName: "Memex Hello", version: "0.1.0", program: program(root, "hello") };
+    mkdirSync(services, { recursive: true });
+    writeFileSync(path.join(services, "memex-services.json"), JSON.stringify({ format: "memex.services-folder/1" }));
+
+    // Legacy 0.9.0 layout
+    const legacyDir = path.join(services, "user", "0.9.0");
+    mkdirSync(legacyDir, { recursive: true });
+    writeFileSync(path.join(legacyDir, "service.json"), JSON.stringify({ format: "memex.service/1", app: "user", version: "0.9.0", command: "memex-user.exe", args: [] }));
+    writeFileSync(path.join(legacyDir, "memex-user.exe"), "user 0.9.0");
+
+    // Upgrade from legacy 0.9.0 -> stable 1.0.0
+    const migrated = await installServices({ resources: resourcesWith(root, { user: "1.0.0" }), services, env, client });
+    expect(migrated!.copies[0]!.action).toBe("installed");
+    expect(migrated!.removed).toEqual([{ app: "user", version: "0.9.0" }]);
+    expect(existsSync(legacyDir)).toBe(false);
+    expect(readFileSync(path.join(services, "user", "memex-user.exe"), "utf8")).toBe("user 1.0.0");
+    expect(servicesStatus({ services, env }).installed.user).toEqual(["1.0.0"]);
+
+    // Legacy same-version migration (1.0.0 -> stable 1.0.0)
+    const legacyNode = path.join(services, "node", "1.0.0");
+    mkdirSync(legacyNode, { recursive: true });
+    writeFileSync(path.join(legacyNode, "service.json"), JSON.stringify({ format: "memex.service/1", app: "node", version: "1.0.0", command: "memex-node.exe", args: [] }));
+    writeFileSync(path.join(legacyNode, "memex-node.exe"), "node 1.0.0");
+    const sameMigrated = await installServices({ resources: resourcesWith(root, { node: "1.0.0" }), services, env, client });
+    expect(sameMigrated!.copies[0]!.action).toBe("installed");
+    expect(sameMigrated!.removed).toEqual([{ app: "node", version: "1.0.0" }]);
+    expect(existsSync(legacyNode)).toBe(false);
+    expect(readFileSync(path.join(services, "node", "memex-node.exe"), "utf8")).toBe("node 1.0.0");
+
+    // Legacy newer version blocks downgrade
+    const newerLegacy = path.join(services, "node", "2.0.0");
+    mkdirSync(newerLegacy, { recursive: true });
+    writeFileSync(path.join(newerLegacy, "service.json"), JSON.stringify({ format: "memex.service/1", app: "node", version: "2.0.0", command: "memex-node.exe", args: [] }));
+    writeFileSync(path.join(newerLegacy, "memex-node.exe"), "node 2.0.0");
+    const blocked = await installServices({ resources: resourcesWith(root, { node: "1.5.0" }), services, env, client });
+    expect(blocked!.copies[0]!.action).toBe("skipped");
+    expect(existsSync(newerLegacy)).toBe(true);
+  });
+
+  it("rolls back cleanly when the atomic swap fails and leaves the previous version intact", async () => {
+    const { root, env, services } = scratch();
+    const client = { app: "hello", productName: "Memex Hello", version: "0.1.0", program: program(root, "hello") };
+    await installServices({ resources: resourcesWith(root, { user: "1.0.0" }), services, env, client });
+    expect(readFileSync(path.join(services, "user", "memex-user.exe"), "utf8")).toBe("user 1.0.0");
+
+    let calls = 0;
+    const fsPromises = await import("node:fs/promises");
+    await expect(
+      installServices({
+        resources: resourcesWith(root, { user: "1.1.0" }),
+        services,
+        env,
+        client,
+        swapRename: async (from, to) => {
+          calls++;
+          if (calls === 2) throw new Error("simulated rename failure");
+          await fsPromises.default.rename(from, to);
+        },
+      }),
+    ).rejects.toThrow(/simulated rename failure/);
+
+    expect(calls).toBe(2);
+    expect(readFileSync(path.join(services, "user", "memex-user.exe"), "utf8")).toBe("user 1.0.0");
+    expect(JSON.parse(readFileSync(path.join(services, "user", "service.json"), "utf8")).version).toBe("1.0.0");
+    expect(existsSync(path.join(services, "user.staging"))).toBe(false);
+    expect(readdirSync(services).some((n) => n.includes(".backup-"))).toBe(false);
+  });
+
+  it("drains a running older service before swapping in the new version at the stable path", async () => {
+    const { root, env, services } = scratch();
+    const client = { app: "hello", productName: "Memex Hello", version: "0.1.0", program: program(root, "hello") };
+    await installServices({ resources: resourcesWith(root, { node: "1.0.0" }), services, env, client });
+
+    // Start fake-service.mjs inside Services/node so runningCopy detects it as inside the service folder.
+    const fakeSrc = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "node-client", "test", "fixtures", "fake-service.mjs");
+    const fakeDest = path.join(services, "node", "fake-service.mjs");
+    writeFileSync(fakeDest, readFileSync(fakeSrc));
+    const child = spawn(process.execPath, [fakeDest, "--version", "1.0.0"], {
+      env: { ...process.env, ...env, FAKE_STATE: path.join(root, "fake-state"), FAKE_LIFETIME_MS: "20000" },
+      stdio: "ignore",
+    });
+    const pid = child.pid!;
+    try {
+      const until = Date.now() + 10_000;
+      let running = false;
+      while (Date.now() < until) {
+        const found = await probe("node", { apps: env.MEMEX_APPS_DIR });
+        if (found.state === "running") {
+          running = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(running).toBe(true);
+
+      // fake-service.mjs writes executable: "not-a-program"; point the app record at the stable path as a real service does.
+      const recordPath = path.join(env.MEMEX_APPS_DIR!, "node.json");
+      const rec = JSON.parse(readFileSync(recordPath, "utf8")) as { executable: string };
+      rec.executable = path.join(services, "node", "memex-node.exe");
+      writeFileSync(recordPath, JSON.stringify(rec, null, 2) + "\n");
+
+      const upgraded = await installServices({
+        resources: resourcesWith(root, { node: "1.1.0" }),
+        services,
+        env,
+        client,
+        stopTimeoutMs: 10_000,
+      });
+      expect(upgraded!.copies[0]!.action).toBe("installed");
+      expect(readFileSync(path.join(services, "node", "memex-node.exe"), "utf8")).toBe("node 1.1.0");
+      expect(JSON.parse(readFileSync(path.join(services, "node", "service.json"), "utf8")).version).toBe("1.1.0");
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      try {
+        process.kill(pid);
+      } catch {
+        // already stopped
+      }
+      rmSync(fakeDest, { force: true });
+    }
   });
 
   it("refuses a services folder inside the Memex folder or the pack store", async () => {
@@ -211,7 +345,7 @@ describe("the services folder", () => {
     for (const version of ["1.1.0", "1.2.0"]) {
       await installServices({ resources: resourcesWith(root, { user: version, node: "0.2.0" }), services, env, client, log: (l) => lines.push(l) });
     }
-    expect(servicesStatus({ services, env }).installed.user).toEqual(["1.2.0", "1.1.0"]);
+    expect(servicesStatus({ services, env }).installed.user).toEqual(["1.2.0"]);
     expect(readdirSync(path.join(services, "projects2")).sort()).toEqual(["1.0.0", "2.0.0", "3.0.0"]);
     expect(readdirSync(path.join(services, "node")).sort()).toEqual(["0.1.0", "readme.txt"]);
     expect(lines.some((l) => /node 0.2.0 is not installed: .* not a Memex service/.test(l))).toBe(true);

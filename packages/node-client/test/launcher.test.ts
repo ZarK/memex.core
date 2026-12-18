@@ -127,6 +127,67 @@ describe("services folder", () => {
     expect(await installedCopies("user", { services })).toEqual([]);
   });
 
+  it("reads the stable service path <services>/<app>/service.json and prefers it over a legacy versioned copy of equal version", async () => {
+    const services = path.join(root, "services");
+    const stableDir = path.join(services, "node");
+    const legacyDir = path.join(stableDir, "1.2.0");
+    fs.mkdirSync(legacyDir, { recursive: true });
+
+    // Stable copy at Services/node/
+    fs.writeFileSync(
+      path.join(stableDir, "service.json"),
+      JSON.stringify({ format: "memex.service/1", app: "node", version: "1.2.0", command: "memex-node.exe", args: ["--stable"] }),
+    );
+    fs.writeFileSync(path.join(stableDir, "memex-node.exe"), "stable");
+
+    // Legacy copy of same version at Services/node/1.2.0/
+    fs.writeFileSync(
+      path.join(legacyDir, "service.json"),
+      JSON.stringify({ format: "memex.service/1", app: "node", version: "1.2.0", command: "memex-node.exe", args: ["--legacy"] }),
+    );
+    fs.writeFileSync(path.join(legacyDir, "memex-node.exe"), "legacy");
+
+    const copies = await installedCopies("node", { services });
+    expect(copies).toHaveLength(2);
+    expect(newestCopy(copies)).toEqual({
+      app: "node",
+      version: "1.2.0",
+      command: path.join(stableDir, "memex-node.exe"),
+      args: ["--stable"],
+      source: "services",
+    });
+  });
+
+  it("rejects an invalid stable service.json and logs why", async () => {
+    const services = path.join(root, "services");
+    const dir = path.join(services, "node");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "memex-node.exe"), "");
+    fs.writeFileSync(
+      path.join(dir, "service.json"),
+      JSON.stringify({ format: "memex.service/1", app: "node", version: "not-semver", command: "memex-node.exe", args: [] }),
+    );
+    const log: string[] = [];
+    expect(await installedCopies("node", { services, log: (l) => log.push(l) })).toEqual([]);
+    expect(log.join("\n")).toMatch(/not a semantic version/);
+
+    fs.writeFileSync(
+      path.join(dir, "service.json"),
+      JSON.stringify({ format: "memex.service/1", app: "user", version: "1.0.0", command: "memex-node.exe", args: [] }),
+    );
+    log.length = 0;
+    expect(await installedCopies("node", { services, log: (l) => log.push(l) })).toEqual([]);
+    expect(log.join("\n")).toMatch(/names user, not node/);
+
+    fs.writeFileSync(
+      path.join(dir, "service.json"),
+      JSON.stringify({ format: "memex.service/1", app: "node", version: "1.0.0", command: "../escape.exe", args: [] }),
+    );
+    log.length = 0;
+    expect(await installedCopies("node", { services, log: (l) => log.push(l) })).toEqual([]);
+    expect(log.join("\n")).toMatch(/not inside the service folder/);
+  });
+
   it("takes the args of the record's program from the service.json beside it, and leaves out a copy that service.json does not name", async () => {
     const dir = path.join(root, "copy", "0.3.0");
     fs.mkdirSync(dir, { recursive: true });

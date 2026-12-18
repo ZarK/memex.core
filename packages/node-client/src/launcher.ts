@@ -65,7 +65,7 @@ export interface Launch {
 // ---------- folders ----------
 
 /**
- * The services folder: installed copies of the shared services, one folder per version.
+ * The services folder: installed copies of the shared services, one stable folder per service.
  * Windows %LOCALAPPDATA%\Memex\Services, macOS ~/Library/Application Support/Memex/Services,
  * Linux $XDG_DATA_HOME/memex/services. MEMEX_SERVICES_DIR overrides it.
  */
@@ -137,9 +137,11 @@ export function compareVersions(a: string, b: string): number {
 // ---------- installed copies ----------
 
 /**
- * The copies in <services>/<app>/<version>/. Each version folder holds service.json (memex.service/1) with the app, the
- * version (the same as the folder name), and the command, a path inside the folder. A folder that does not follow this,
- * a link, or a command that is missing is left out, and the log says why.
+ * The installed copies of a service under <services>/<app>/.
+ * Preferred layout is the stable path <services>/<app>/service.json (memex.service/1) with the app, a valid semantic
+ * version, and the command inside the folder. Legacy versioned subfolders <services>/<app>/<version>/ are also read
+ * for backwards compatibility until migrated. A folder that breaks these rules, a link, or a missing command is left
+ * out, and the log says why.
  */
 export async function installedCopies(app: string, options: Pick<LauncherOptions, "services" | "env" | "log"> = {}): Promise<ServiceCopy[]> {
   const root = path.join(options.services ?? servicesFolder({ env: options.env }), app);
@@ -151,6 +153,10 @@ export async function installedCopies(app: string, options: Pick<LauncherOptions
     throw error;
   }
   const copies: ServiceCopy[] = [];
+  if (names.includes("service.json")) {
+    const stable = await readCopy(app, null, root, options.log);
+    if (stable) copies.push({ ...stable, source: "services" });
+  }
   for (const name of names) {
     if (!isVersion(name)) continue;
     const copy = await readCopy(app, name, path.join(root, name), options.log);
@@ -159,8 +165,17 @@ export async function installedCopies(app: string, options: Pick<LauncherOptions
   return copies;
 }
 
-/** One version folder by the rules above, or null (the log says why). A folder removed while it is read is left out. */
-async function readCopy(app: string, version: string, folder: string, log?: (line: string) => void): Promise<Omit<ServiceCopy, "source"> | null> {
+/**
+ * Reads one service folder by the rules above, or returns null (the log says why). When expectedVersion is null, the
+ * stable layout is expected and manifest.version must be a valid semantic version. A folder removed while it is read
+ * is left out.
+ */
+async function readCopy(
+  app: string,
+  expectedVersion: string | null,
+  folder: string,
+  log?: (line: string) => void,
+): Promise<Omit<ServiceCopy, "source"> | null> {
   const skip = (why: string) => {
     log?.(`The services folder ${folder} is left out: ${why}`);
     return null;
@@ -181,8 +196,18 @@ async function readCopy(app: string, version: string, folder: string, log?: (lin
   if (manifest.format !== SERVICE_MANIFEST_FORMAT) {
     return skip(`service.json has the format ${JSON.stringify(manifest.format)}, not ${SERVICE_MANIFEST_FORMAT}.`);
   }
-  if (manifest.app !== app || manifest.version !== version) {
-    return skip(`service.json names ${String(manifest.app)} ${String(manifest.version)}, not ${app} ${version}.`);
+  const version = typeof manifest.version === "string" ? manifest.version : "";
+  if (expectedVersion !== null) {
+    if (manifest.app !== app || version !== expectedVersion) {
+      return skip(`service.json names ${String(manifest.app)} ${String(manifest.version)}, not ${app} ${expectedVersion}.`);
+    }
+  } else {
+    if (manifest.app !== app) {
+      return skip(`service.json names ${String(manifest.app)}, not ${app}.`);
+    }
+    if (!isVersion(version)) {
+      return skip(`service.json version ${JSON.stringify(manifest.version)} is not a semantic version.`);
+    }
   }
   const args = manifest.args ?? [];
   if (typeof manifest.command !== "string" || !Array.isArray(args) || !args.every((a) => typeof a === "string")) {
@@ -191,7 +216,7 @@ async function readCopy(app: string, version: string, folder: string, log?: (lin
   const command = path.resolve(folder, manifest.command);
   const inside = path.relative(folder, command);
   if (path.isAbsolute(manifest.command) || inside.startsWith("..") || path.isAbsolute(inside)) {
-    return skip("the command is not inside the version folder.");
+    return skip(expectedVersion !== null ? "the command is not inside the version folder." : "the command is not inside the service folder.");
   }
   try {
     const file = await fs.lstat(command);

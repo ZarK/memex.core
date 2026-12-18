@@ -12,11 +12,12 @@ import { isInsideDirectory } from "./home.js";
  * The shared services inside every Memex app installer: Memex.Node and Memex.User, and later the
  * headless tools. Each app pins the versions it carries in services.json, one archive with its SHA-256 for each target.
  * The pack checks each archive and puts the unpacked copy in <resources>/services/<service>/<version>/. The installer
- * (the NSIS hook on Windows) and every start of the app copy it into the services folder of contracts/surfaces.md
- * (Installed copies), so that ensureNode and ensureUser start the newest installed copy. Under one lock: a version folder
- * is only ever added whole, the two newest versions of each service are kept, every app that carries the services is
- * listed in the clients folder, and the uninstaller of the last app removes the services. Never ~/Memex or the pack
- * store: the services folder must be outside both.
+ * (the NSIS hook on Windows) and every start of the app install it into the stable service path
+ * <services>/<service>/ of contracts/surfaces.md (Installed copies), with service.json recording the installed semver
+ * version, so that the executable path never changes across upgrades. Under one lock: upgrades stage into
+ * <services>/<service>.staging, drain any running copy via POST /v1/drain, and atomically swap into place with
+ * rollback on failure. Legacy versioned folders (<services>/<service>/<version>/) are migrated cleanly. Never ~/Memex
+ * or the pack store: the services folder must be outside both.
  */
 
 export const SERVICES_PINS_FORMAT = "memex.services/1";
@@ -320,16 +321,35 @@ function isVersionFolder(folder: string, app: string, version: string): boolean 
   }
 }
 
+/** Reads the semantic version from <services>/<app>/service.json when the stable layout is installed, or null. */
+function installedStableVersion(services: string, app: string): string | null {
+  const root = path.join(services, app);
+  try {
+    if (!lstatSync(root).isDirectory()) return null;
+    const manifestPath = path.join(root, "service.json");
+    if (!lstatSync(manifestPath).isFile()) return null;
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { format?: string; app?: string; version?: string; command?: unknown };
+    if (manifest.format !== SERVICE_MANIFEST_FORMAT || manifest.app !== app || !isVersion(manifest.version ?? "")) return null;
+    if (typeof manifest.command !== "string" || path.isAbsolute(manifest.command) || path.relative(root, path.resolve(root, manifest.command)).startsWith("..")) {
+      return null;
+    }
+    return manifest.version!;
+  } catch {
+    return null;
+  }
+}
+
 const LEFTOVER = /^\.(partial|removing)-[0-9A-Za-z.+-]+-[0-9a-f]{8}$/;
 
 /**
- * True when <services>/<app> holds a service and nothing else: each entry is a version folder with its service.json,
- * or the leftover of a stopped install or removal (.partial-*, .removing-*).
+ * True when <services>/<app> holds a Memex service: either the stable layout (a valid service.json at the root)
+ * or the legacy versioned layout (only <version>/ folders with their service.json, and .partial-* / .removing-* leftovers).
  */
 function isServiceFolder(services: string, app: string): boolean {
   const root = path.join(services, app);
   try {
     if (!lstatSync(root).isDirectory()) return false;
+    if (installedStableVersion(services, app) !== null) return true;
     const entries = readdirSync(root);
     return entries.length > 0 && entries.every((name) => (isVersion(name) ? isVersionFolder(path.join(root, name), app, name) : LEFTOVER.test(name) && lstatSync(path.join(root, name)).isDirectory()));
   } catch {
@@ -412,21 +432,36 @@ export async function withServicesLock<T>(services: string, timeoutMs: number, f
   }
 }
 
-/** The installed versions of one service, newest first: the folders <services>/<service>/<version>/ with a semantic version as name. */
-export function installedVersions(services: string, app: string): string[] {
+/** Legacy versioned subfolders <services>/<service>/<version>/, newest first. */
+function legacyInstalledVersions(services: string, app: string): string[] {
   const root = path.join(services, app);
   notALink(root);
   if (!existsSync(root)) return [];
   return readdirSync(root)
-    .filter((name) => isVersion(name))
+    .filter((name) => isVersion(name) && isVersionFolder(path.join(root, name), app, name))
     .sort((a, b) => compareVersions(b, a));
 }
 
+/** The installed versions of one service, newest first (stable service.json and any legacy versioned subfolders). */
+export function installedVersions(services: string, app: string): string[] {
+  const versions = new Set<string>(legacyInstalledVersions(services, app));
+  const stable = installedStableVersion(services, app);
+  if (stable) versions.add(stable);
+  return [...versions].sort((a, b) => compareVersions(b, a));
+}
+
 const REMOVING_SERVICE = /^\.removing-[a-z][a-z0-9]*-[0-9a-f]{8}$/;
+const STAGING_SERVICE = /^[a-z][a-z0-9]*\.staging$/;
+const BACKUP_SERVICE = /^[a-z][a-z0-9]*\.backup-[0-9a-f]{8}$/;
+
+function isServiceLeftover(name: string): boolean {
+  return REMOVING_SERVICE.test(name) || STAGING_SERVICE.test(name) || BACKUP_SERVICE.test(name);
+}
 
 /**
- * The services in the services folder: the folders that hold only version folders with a service.json for that service
- * (and leftovers). Anything else is not a service: it is logged and never changed or removed.
+ * The services in the services folder: the folders that hold a Memex service (stable service.json or legacy versioned
+ * folders). Staging/backup/removing leftovers are ignored. Anything else is not a service: it is logged and never
+ * changed or removed.
  */
 export function installedServices(services: string, log: (line: string) => void = () => {}): string[] {
   if (!existsSync(services)) return [];
@@ -434,7 +469,7 @@ export function installedServices(services: string, log: (line: string) => void 
   for (const entry of readdirSync(services, { withFileTypes: true })) {
     if (entry.name === CLIENTS_FOLDER || entry.name === SERVICES_MARKER || entry.name === SERVICES_LOCK) continue;
     if (entry.isDirectory() && NAME.test(entry.name) && isServiceFolder(services, entry.name)) found.push(entry.name);
-    else if (!(entry.isDirectory() && REMOVING_SERVICE.test(entry.name))) log(`${path.join(services, entry.name)} is not a Memex service; it stays as it is.`);
+    else if (!(entry.isDirectory() && isServiceLeftover(entry.name))) log(`${path.join(services, entry.name)} is not a Memex service; it stays as it is.`);
   }
   return found.sort();
 }
@@ -497,10 +532,10 @@ function removeFolder(folder: string, services: string, log: (line: string) => v
   return true;
 }
 
-/** Leftovers of an install or a removal that stopped: .partial-* and .removing-* folders. Only under the lock. */
+/** Leftovers of an install or a removal that stopped: <app>.staging, <app>.backup-*, .partial-* and .removing-* folders. Only under the lock. */
 function removeLeftovers(services: string, log: (line: string) => void): void {
   for (const name of readdirSync(services)) {
-    if (!REMOVING_SERVICE.test(name)) continue;
+    if (!isServiceLeftover(name)) continue;
     try {
       rmSync(path.join(services, name), { recursive: true, force: true });
       log(`Removed the leftover ${path.join(services, name)}.`);
@@ -557,13 +592,17 @@ export interface InstallServicesOptions extends ServicesFolderOptions {
   resources: string;
   /** The app that carries the services; it is listed in <services>/clients/<app>.json. */
   client: { app: string; productName: string; version: string; program: string };
+  /** How long to wait for a running service to stop after POST /v1/drain during an upgrade swap. Default 70 s. */
+  stopTimeoutMs?: number;
+  /** Internal override for testing rollback on rename failure. */
+  swapRename?: (from: string, to: string) => Promise<void>;
 }
 
 export interface InstallServicesResult {
   services: string;
   /**
-   * Per service: installed (copied now), present (that version was installed already), skipped (two newer versions are
-   * installed), or refused (the service's folder holds something that is not a Memex service).
+   * Per service: installed (copied or swapped into stable path), present (that version is installed at the stable path),
+   * skipped (a newer version is already installed), or refused (the service's folder holds something that is not a Memex service).
    */
   copies: Array<{ app: string; version: string; action: "installed" | "present" | "skipped" | "refused"; files?: number }>;
   removed: Array<{ app: string; version: string }>;
@@ -571,11 +610,14 @@ export interface InstallServicesResult {
 }
 
 /**
- * Installs the services that the app carries into the services folder, under the lock: each version folder that is not
- * there yet is copied into .partial-<version>-<random>, checked file by file, and renamed into place, so a launcher sees
- * a whole copy or none. A version is not installed when two newer versions are. Then the app is listed as a client, and
- * the older versions beyond the newest two are removed, unless their program runs. ensureNode and ensureUser then start
- * the newest copy (contracts/surfaces.md, Service launcher).
+ * Installs the services that the app carries into the stable path <services>/<app>/, under the lock:
+ * - If a newer version is already installed (stable or legacy), it is a no-op (monotonic version safety).
+ * - If the same version is already installed at the stable path, it is a no-op (cleaning any leftover legacy folders).
+ * - Otherwise (fresh install, upgrade, or migration from legacy versioned folders), the incoming copy is staged into
+ *   <services>/<app>.staging and checked file by file. Any running copy inside <services>/<app> is drained via
+ *   POST /v1/drain and waited for, then <services>/<app> is atomically swapped via a backup directory with automatic
+ *   rollback if the swap fails.
+ * Then the app is listed as a client.
  */
 export async function installServices(options: InstallServicesOptions): Promise<InstallServicesResult | null> {
   const log = options.log ?? (() => {});
@@ -584,36 +626,106 @@ export async function installServices(options: InstallServicesOptions): Promise<
   if (!NAME.test(options.client.app)) throw new Error(`${options.client.app} is not an app name.`);
   const env = options.env ?? process.env;
   const services = checkedServicesFolder(options);
+  const renameFn = options.swapRename ?? ((from: string, to: string) => fs.rename(from, to));
   claimServicesFolder(services);
   return withServicesLock(services, options.lockTimeoutMs ?? 120_000, async () => {
     removeLeftovers(services, log);
     const result: InstallServicesResult = { services, copies: [], removed: [], clients: [] };
     for (const [app, service] of Object.entries(bundle.services)) {
-      if (existsSync(path.join(services, app)) && !isServiceFolder(services, app)) {
+      const target = path.join(services, app);
+      if (existsSync(target) && !isServiceFolder(services, app)) {
         result.copies.push({ app, version: service.version, action: "refused" });
-        log(`${app} ${service.version} is not installed: ${path.join(services, app)} holds something that is not a Memex service.`);
+        log(`${app} ${service.version} is not installed: ${target} holds something that is not a Memex service.`);
         continue;
       }
-      const versions = installedVersions(services, app);
-      const target = path.join(services, app, service.version);
-      if (versions.includes(service.version)) {
+      const stableVersion = installedStableVersion(services, app);
+      const legacyVersions = legacyInstalledVersions(services, app);
+      const allVersions = installedVersions(services, app);
+      const highestInstalled = allVersions[0] ?? null;
+
+      if (highestInstalled !== null && compareVersions(service.version, highestInstalled) < 0) {
+        result.copies.push({ app, version: service.version, action: "skipped" });
+        log(`${app} ${service.version} is not installed: ${highestInstalled} is newer.`);
+        continue;
+      }
+      if (stableVersion !== null && compareVersions(service.version, stableVersion) === 0) {
         result.copies.push({ app, version: service.version, action: "present" });
         log(`${app} ${service.version} is installed already in ${target}.`);
+        // Clean up any leftover legacy versioned subdirectories that are not running.
+        if (legacyVersions.length > 0) {
+          const running = await runningCopy(app, env);
+          for (const version of legacyVersions) {
+            const legacyFolder = path.join(target, version);
+            if (running && isInsideDirectory(running.executable, legacyFolder)) {
+              log(`${app} ${version} (legacy) stays: it runs (process ${running.pid}).`);
+              continue;
+            }
+            if (removeFolder(legacyFolder, services, log)) {
+              result.removed.push({ app, version });
+              log(`Removed legacy ${app} ${version} folder after stable install.`);
+            }
+          }
+        }
         continue;
       }
-      const newer = versions.filter((v) => compareVersions(v, service.version) > 0);
-      if (newer.length >= KEEP_VERSIONS) {
-        result.copies.push({ app, version: service.version, action: "skipped" });
-        log(`${app} ${service.version} is not installed: ${newer.join(" and ")} are newer.`);
-        continue;
-      }
+
       const source = path.join(options.resources, SERVICES_RESOURCE, app, service.version);
       readServiceManifest(source, app, service.version);
-      const partial = path.join(services, app, `.partial-${service.version}-${randomBytes(4).toString("hex")}`);
-      await fs.mkdir(path.join(services, app), { recursive: true });
-      const files = await copyVerified(source, partial);
-      readServiceManifest(partial, app, service.version);
-      await fs.rename(partial, target);
+      const staging = path.join(services, `${app}.staging`);
+      rmSync(staging, { recursive: true, force: true });
+      let files: number;
+      try {
+        files = await copyVerified(source, staging);
+        readServiceManifest(staging, app, service.version);
+      } catch (error) {
+        rmSync(staging, { recursive: true, force: true });
+        throw error;
+      }
+
+      const hadTarget = existsSync(target);
+      if (hadTarget) {
+        const running = await runningCopy(app, env);
+        if (running && isInsideDirectory(running.executable, target)) {
+          log(`${app} ${running.version} runs (process ${running.pid}); draining before swapping in ${service.version}.`);
+          await stopService(app, env, running.pid, options.stopTimeoutMs ?? 70_000, log);
+        }
+      }
+
+      const backup = path.join(services, `${app}.backup-${randomBytes(4).toString("hex")}`);
+      let backedUp = false;
+      try {
+        if (hadTarget) {
+          await renameFn(target, backup);
+          backedUp = true;
+        }
+        await renameFn(staging, target);
+      } catch (error) {
+        if (backedUp && !existsSync(target) && existsSync(backup)) {
+          try {
+            renameSync(backup, target);
+            log(`Rolled back ${app} to previous copy after swap failure.`);
+          } catch (rollbackError) {
+            log(`CRITICAL: failed to roll back ${backup} to ${target}: ${(rollbackError as Error).message}`);
+          }
+        }
+        rmSync(staging, { recursive: true, force: true });
+        throw error;
+      }
+
+      if (backedUp) {
+        try {
+          rmSync(backup, { recursive: true, force: true });
+        } catch (error) {
+          log(`${backup} is left over: ${(error as Error).message}. The next install removes it.`);
+        }
+        if (legacyVersions.length > 0) {
+          for (const version of legacyVersions) {
+            result.removed.push({ app, version });
+          }
+          log(`Migrated ${app} from legacy versioned folder(s) (${legacyVersions.join(", ")}) to stable path ${target}.`);
+        }
+      }
+
       result.copies.push({ app, version: service.version, action: "installed", files });
       log(`Installed ${app} ${service.version} into ${target} (${files} files, each checked).`);
     }
@@ -628,21 +740,6 @@ export async function installServices(options: InstallServicesOptions): Promise<
     writeFileSync(`${entry}.tmp`, `${JSON.stringify(client, null, 2)}\n`);
     renameSync(`${entry}.tmp`, entry);
     result.clients = pruneClients(services, log).map((c) => c.app);
-    for (const app of installedServices(services, log)) {
-      const running = await runningCopy(app, env);
-      for (const version of installedVersions(services, app).slice(KEEP_VERSIONS)) {
-        const folder = path.join(services, app, version);
-        if (running && isInsideDirectory(running.executable, folder)) {
-          log(`${app} ${version} stays: it runs (process ${running.pid}).`);
-          continue;
-        }
-        if (!isVersionFolder(folder, app, version)) continue;
-        if (removeFolder(folder, services, log)) {
-          result.removed.push({ app, version });
-          log(`Removed ${app} ${version}: only the newest ${KEEP_VERSIONS} versions are kept.`);
-        }
-      }
-    }
     return result;
   }, log);
 }
