@@ -153,6 +153,7 @@ export interface BuilderOptions {
 const APP = /^[a-z][a-z0-9]*$/;
 const FOLDER = /^[A-Za-z][A-Za-z0-9]*$/;
 const LINUX_EXEC = /^[a-z][a-z0-9-]*$/;
+const UNSAFE_PRODUCT_NAME = /[\\/\0\r\n]/;
 
 /** A file of this package's assets. */
 export function desktopAsset(name: string): string {
@@ -211,15 +212,32 @@ export function appFolderName(options: Pick<BuilderOptions, "app" | "installFold
   return options.app[0]!.toUpperCase() + options.app.slice(1);
 }
 
-/** Zero-space application stem for Windows executables and macOS bundles ("MemexPhotos", or "Memex" for home). */
+/** Zero-space application stem for Windows executables ("MemexPhotos", or "Memex" for home). */
 export function zeroSpaceAppName(options: Pick<BuilderOptions, "app" | "installFolder">): string {
   const folder = appFolderName(options);
   return options.app === "home" ? "Memex" : `Memex${folder}`;
 }
 
-/** Zero-space macOS bundle name ("MemexPhotos.app", or "Memex.app" for home). */
-export function macAppBundleName(options: Pick<BuilderOptions, "app" | "installFolder">): string {
-  return `${zeroSpaceAppName(options)}.app`;
+function macProductName(options: Pick<BuilderOptions, "app" | "installFolder"> & Partial<Pick<BuilderOptions, "productName">>): string {
+  assertAppId(options.app);
+  if (options.productName !== undefined) {
+    const trimmed = options.productName.trim();
+    if (trimmed === "" || trimmed === "." || trimmed === ".." || UNSAFE_PRODUCT_NAME.test(trimmed)) {
+      throw new Error(`The product name "${options.productName}" must not be empty or contain path separators.`);
+    }
+    return trimmed;
+  }
+  const folder = appFolderName(options);
+  const spaced = folder.replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+  return options.app === "home" ? "Memex" : `Memex ${spaced}`;
+}
+
+/**
+ * Standard macOS bundle name ("Memex Photos.app", or "Memex.app" for home).
+ * Pass `productName` when the app's display name differs from the default derived from `app` / `installFolder`.
+ */
+export function macAppBundleName(options: Pick<BuilderOptions, "app" | "installFolder"> & Partial<Pick<BuilderOptions, "productName">>): string {
+  return `${macProductName(options)}.app`;
 }
 
 /** Linux executable and symlink command name ("memex-photos", or "memex" for home). */
@@ -232,7 +250,7 @@ export function linuxExecutable(options: Pick<BuilderOptions, "app" | "linuxExec
   return name;
 }
 
-/** Expected zero-space install paths for an app across Windows, macOS, and Linux. */
+/** Expected installation paths for an app across Windows, macOS, and Linux. */
 export interface DesktopInstallPaths {
   folder: string;
   windowsInstallDir: string;
@@ -248,10 +266,16 @@ export interface DesktopInstallPaths {
   linuxWmClass: string;
 }
 
-/** Computes all zero-space installation paths and launcher identifiers for an app. */
-export function installPaths(options: Pick<BuilderOptions, "app" | "installFolder" | "linuxExecutableName">): DesktopInstallPaths {
+/**
+ * Computes installation paths and launcher identifiers for an app across Windows, macOS, and Linux.
+ * Pass `productName` when reading macOS fields for an app whose display name differs from the default derived from `app` / `installFolder`.
+ */
+export function installPaths(
+  options: Pick<BuilderOptions, "app" | "installFolder" | "linuxExecutableName"> & Partial<Pick<BuilderOptions, "productName">>,
+): DesktopInstallPaths {
   const folder = appFolderName(options);
   const stem = zeroSpaceAppName(options);
+  const macName = macProductName(options);
   const linuxExec = linuxExecutable(options);
   return {
     folder,
@@ -259,9 +283,9 @@ export function installPaths(options: Pick<BuilderOptions, "app" | "installFolde
     windowsNsisInstallDir: `$LOCALAPPDATA\\Memex\\Programs\\${folder}`,
     windowsExecutableStem: stem,
     windowsExecutable: `${stem}.exe`,
-    macAppName: `${stem}.app`,
-    macInstallPath: `/Applications/${stem}.app`,
-    macExecutable: stem,
+    macAppName: `${macName}.app`,
+    macInstallPath: `/Applications/${macName}.app`,
+    macExecutable: macName,
     linuxInstallDir: `/opt/memex/${options.app}`,
     linuxExecutable: linuxExec,
     linuxSymlink: `/usr/bin/${linuxExec}`,
@@ -439,9 +463,10 @@ export function builderConfig(options: BuilderOptions): Record<string, unknown> 
     ...(options.linuxScripts?.appArmorProfile ? { appArmorProfile: options.linuxScripts.appArmorProfile } : {}),
   };
 
+  const productName = paths.macExecutable;
   const config: Record<string, unknown> = {
     appId: `to.memex.${options.app}`,
-    productName: options.productName,
+    productName,
     copyright: options.copyright,
     asar: true,
     asarUnpack: options.asarUnpack ?? [],
@@ -483,17 +508,17 @@ export function builderConfig(options: BuilderOptions): Record<string, unknown> 
       deleteAppDataOnUninstall: false,
       createDesktopShortcut: true,
       createStartMenuShortcut: true,
-      shortcutName: options.productName,
+      shortcutName: productName,
       // Sets the default per-user zero-space install folder (%LOCALAPPDATA%\Memex\Programs\<Folder>) and runs shared services hooks when bundled.
       include: options.nsisInclude ?? desktopAsset(SERVICES_NSIS_INCLUDE),
     },
     mac: {
       icon: `${icons}/icon.icns`,
-      // electron-builder derives AppInfo.productFilename (and therefore <productFilename>.app and Contents/MacOS/<productFilename>)
-      // from mac.executableName, producing Memex<Folder>.app (Memex.app for home) with zero spaces while CFBundleDisplayName keeps productName.
+      // Keep standard spaced macOS app bundle naming (productName, e.g. "Memex Photos.app", "Memex.app" for home)
+      // so Finder and /Applications match Memex Node.app and macOS conventions.
       executableName: paths.macExecutable,
       extendInfo: {
-        CFBundleDisplayName: options.productName,
+        CFBundleDisplayName: productName,
       },
       category: "public.app-category.productivity",
       // Until a Developer ID is chosen, the whole bundle gets an ad-hoc signature after the fuses are set. Setting the

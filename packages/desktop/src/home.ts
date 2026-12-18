@@ -1,5 +1,7 @@
 import { realpathSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { APP_FOLDERS, isAppId, memexPaths } from "@tjalve/memex-storage";
 
 /** The folders of an app that the shell uses: memexPaths() of @tjalve/memex-storage, or the app's own. */
 export interface ShellPaths {
@@ -75,4 +77,65 @@ export function assertOutsideInstall(paths: ShellPaths, installDirectory: string
       throw new Error(`The ${key} folder ${paths[key]} is inside the installation folder ${installDirectory}. Choose a folder outside it.`);
     }
   }
+}
+
+export interface DesktopUserDataPathOptions {
+  /** Optional zero-space folder name (for example "Photos"). Defaults to APP_FOLDERS[app] or capitalized app id. */
+  installFolder?: string;
+  /** Target Node.js platform ("win32", "darwin", "linux"). Defaults to process.platform. */
+  platform?: string;
+  /** Environment variables (LOCALAPPDATA, XDG_STATE_HOME, MEMEX_LOCAL_ROOT). Defaults to process.env. */
+  env?: Readonly<Record<string, string | undefined>>;
+  /** User home directory (absolute). Defaults to os.homedir(). */
+  home?: string;
+}
+
+const APP_ID_PATTERN = /^[a-z][a-z0-9]*$/;
+const FOLDER_PATTERN = /^[A-Za-z][A-Za-z0-9]*$/;
+
+/**
+ * Returns the unified cross-platform Electron `userData` directory inside the shared Memex local directory:
+ * - Windows: `%LOCALAPPDATA%\Memex\<App>\Desktop`
+ * - macOS: `~/Library/Application Support/Memex/<App>/Desktop`
+ * - Linux: `${XDG_STATE_HOME:-~/.local/state}/memex/<app>/desktop`
+ *
+ * Delegates platform local-root resolution (including `MEMEX_LOCAL_ROOT`) to `@tjalve/memex-storage`.
+ */
+export function desktopUserDataPath(app: string, options: DesktopUserDataPathOptions = {}): string {
+  if (!APP_ID_PATTERN.test(app)) {
+    throw new Error(`The app id ${app} must be lower case letters and digits.`);
+  }
+  let folder: string;
+  if (options.installFolder !== undefined) {
+    if (!FOLDER_PATTERN.test(options.installFolder)) {
+      throw new Error(`The install folder "${options.installFolder}" must contain only ASCII letters and digits with no spaces.`);
+    }
+    folder = options.installFolder;
+  } else if (isAppId(app)) {
+    folder = APP_FOLDERS[app];
+  } else {
+    folder = app[0]!.toUpperCase() + app.slice(1);
+  }
+  const platform = options.platform ?? process.platform;
+  const p = pathApi(platform);
+  const env = options.env ?? process.env;
+  const home = options.home ?? os.homedir();
+  const hasLocalRoot = typeof env.MEMEX_LOCAL_ROOT === "string" && env.MEMEX_LOCAL_ROOT !== "";
+  const base = memexPaths({
+    app: isAppId(app) ? app : "photos",
+    platform,
+    env: {
+      LOCALAPPDATA: env.LOCALAPPDATA,
+      XDG_STATE_HOME: env.XDG_STATE_HOME,
+      MEMEX_LOCAL_ROOT: env.MEMEX_LOCAL_ROOT,
+    },
+    home,
+  });
+  if (hasLocalRoot || platform === "win32") {
+    return p.join(p.dirname(p.dirname(base.state)), folder, "Desktop");
+  }
+  if (platform === "darwin") {
+    return p.join(p.dirname(base.state), folder, "Desktop");
+  }
+  return p.join(p.dirname(p.dirname(base.state)), app, "desktop");
 }

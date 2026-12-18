@@ -5,8 +5,8 @@
 export { startDesktopApp } from "./shell.js";
 export type { DesktopAppOptions, DesktopShell, ShellContext, ShellEvent } from "./shell.js";
 export type { ExecServerSpec, NodeServerSpec, RunningServer, ServerSpec } from "./spawn.js";
-export type { ShellPaths } from "./home.js";
-export { assertOutsideInstall, isInsideDirectory, packagedInstallDirectory } from "./home.js";
+export type { DesktopUserDataPathOptions, ShellPaths } from "./home.js";
+export { assertOutsideInstall, desktopUserDataPath, isInsideDirectory, packagedInstallDirectory } from "./home.js";
 export { cookieName, isLaunchToken, isRemoteToken, remoteTokenCookieDetails, tokenCookieDetails } from "./cookie.js";
 export {
   DATA_FOLDER_PREFIX,
