@@ -554,11 +554,12 @@ jobs:
               ditto "$app" "$work/installed/$(basename "$app")"
               hdiutil detach "$mount"
               app="$work/installed/$(basename "$app")"
-              case "$(basename "$app")" in
-                *" "*) echo "::error::macOS bundle name contains a space: $(basename "$app")"; exit 1 ;;
-              esac
               display_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Contents/Info.plist")
               echo "macOS bundle: $(basename "$app") (CFBundleDisplayName=$display_name)"
+              if [ "$(basename "$app")" != "${display_name}.app" ]; then
+                echo "::error::macOS bundle name $(basename "$app") does not match CFBundleDisplayName (${display_name}.app)"
+                exit 1
+              fi
               codesign --verify --deep --strict --verbose=2 "$app"
               codesign -dv "$app" 2>&1 | grep -E '^(Identifier|Signature|CodeDirectory|Runtime)' || true
               program="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
