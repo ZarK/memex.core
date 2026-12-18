@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { builderConfig, executableName } from "../src/builder.js";
 import { desktopProgram, findWindowsCsc, unixCliShim, windowsCliLauncherSource, writeCliShim } from "../src/cli-shim.js";
 import { checkSafeStorage, CookieKeyTimeoutError, cookieKeyFailureNeedsNewProcess, cookieName, isLaunchToken, setTokenCookie, tokenCookieDetails, type AsyncSafeStorage } from "../src/cookie.js";
-import { assertOutsideInstall, isInsideDirectory, packagedInstallDirectory } from "../src/home.js";
+import { assertOutsideInstall, desktopUserDataPath, isInsideDirectory, packagedInstallDirectory } from "../src/home.js";
 import { buildIcns, buildIco } from "../src/icons.js";
 import { aboutPageHtml, crashPageHtml, escapeHtml, parseNotices } from "../src/pages.js";
 import { createReadyLineReader, formatReadyLine, isAllowedAppUrl, isAllowedExternalUrl, parseReadyLine } from "../src/ready-line.js";
@@ -302,7 +302,7 @@ describe("builder config", () => {
     expect(config.win.executableName).toBe("MemexPhotos");
     expect(config.win.target).toEqual([{ target: "nsis", arch: ["x64", "arm64"] }]);
     expect(config.win.artifactName).toBe("Memex.Photos-${version}-windows-${arch}.${ext}");
-    expect(config.mac.executableName).toBe("MemexPhotos");
+    expect(config.mac.executableName).toBe("Memex Photos");
     expect(config.mac.extendInfo).toEqual({ CFBundleDisplayName: "Memex Photos" });
     expect(config.mac.target).toEqual([{ target: "dmg", arch: ["arm64", "x64"] }]);
     // Ad-hoc until a Developer ID is chosen: Apple silicon stops a bundle whose fuses changed after its signature.
@@ -331,12 +331,87 @@ describe("builder config", () => {
     expect(config.electronFuses).toMatchObject({ runAsNode: false, onlyLoadAppFromAsar: true, enableNodeOptionsEnvironmentVariable: false });
     expect((builderConfig({ app: "photos", productName: "Memex Photos", files: [], runAsNode: true }) as Record<string, any>).electronFuses.runAsNode).toBe(true);
     expect(executableName({ app: "photos", productName: "Memex Photos" }, "win32")).toBe("MemexPhotos.exe");
-    expect(executableName({ app: "photos", productName: "Memex Photos" }, "darwin")).toBe("MemexPhotos");
+    expect(executableName({ app: "photos", productName: "Memex Photos" }, "darwin")).toBe("Memex Photos");
     expect(executableName({ app: "photos", productName: "Memex Photos" }, "linux")).toBe("memex-photos");
     const deb = builderConfig({ app: "photos", productName: "Memex Photos", files: [], homepage: "https://example.org/photos", maintainer: "Example Maintainer <maintainer@example.org>" }) as Record<string, any>;
     expect(deb.extraMetadata).toEqual({ homepage: "https://example.org/photos", desktopName: "memex-photos.desktop" });
     expect(deb.linux.maintainer).toBe("Example Maintainer <maintainer@example.org>");
     expect(() => builderConfig({ app: "Photos", productName: "x", files: [] })).toThrow();
+  });
+});
+
+describe("desktopUserDataPath", () => {
+  it("places Electron userData inside Memex local directories on Windows, macOS, and Linux", () => {
+    expect(
+      desktopUserDataPath("photos", {
+        platform: "win32",
+        home: "C:\\Users\\ada",
+        env: { LOCALAPPDATA: "C:\\Users\\ada\\AppData\\Local" },
+      }),
+    ).toBe("C:\\Users\\ada\\AppData\\Local\\Memex\\Photos\\Desktop");
+
+    expect(
+      desktopUserDataPath("home", {
+        platform: "win32",
+        home: "C:\\Users\\ada",
+        env: {},
+      }),
+    ).toBe("C:\\Users\\ada\\AppData\\Local\\Memex\\Home\\Desktop");
+
+    expect(
+      desktopUserDataPath("photos", {
+        platform: "darwin",
+        home: "/Users/ada",
+        env: {},
+      }),
+    ).toBe("/Users/ada/Library/Application Support/Memex/Photos/Desktop");
+
+    expect(
+      desktopUserDataPath("codesessions", {
+        platform: "darwin",
+        home: "/Users/ada",
+        env: {},
+      }),
+    ).toBe("/Users/ada/Library/Application Support/Memex/CodeSessions/Desktop");
+
+    expect(
+      desktopUserDataPath("photos", {
+        platform: "linux",
+        home: "/home/ada",
+        env: {},
+      }),
+    ).toBe("/home/ada/.local/state/memex/photos/desktop");
+
+    expect(
+      desktopUserDataPath("photos", {
+        platform: "linux",
+        home: "/home/ada",
+        env: { XDG_STATE_HOME: "/var/tmp/state" },
+      }),
+    ).toBe("/var/tmp/state/memex/photos/desktop");
+  });
+
+  it("honors MEMEX_LOCAL_ROOT, custom installFolder, and rejects invalid inputs", () => {
+    expect(
+      desktopUserDataPath("photos", {
+        platform: "darwin",
+        home: "/Users/ada",
+        env: { MEMEX_LOCAL_ROOT: "/tmp/memex-local" },
+      }),
+    ).toBe("/tmp/memex-local/Photos/Desktop");
+
+    expect(
+      desktopUserDataPath("hello", {
+        platform: "win32",
+        home: "C:\\Users\\ada",
+        env: { LOCALAPPDATA: "D:\\LocalAppData" },
+        installFolder: "HelloApp",
+      }),
+    ).toBe("D:\\LocalAppData\\Memex\\HelloApp\\Desktop");
+
+    expect(() => desktopUserDataPath("Photos", { platform: "linux", home: "/home/ada", env: {} })).toThrow();
+    expect(() => desktopUserDataPath("photos", { platform: "linux", home: "relative/home", env: {} })).toThrow(/absolute/);
+    expect(() => desktopUserDataPath("photos", { platform: "linux", home: "/home/ada", env: { MEMEX_LOCAL_ROOT: "relative/local" } })).toThrow(/absolute/);
   });
 });
 

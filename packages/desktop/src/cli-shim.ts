@@ -17,7 +17,7 @@ import path from "node:path";
  */
 export interface CliShimOptions {
   app: string;
-  /** The file name of the program: "MemexPhotos.exe" on Windows, "MemexPhotos" on macOS, "memex-photos" on Linux. */
+  /** The file name of the program: "MemexPhotos.exe" on Windows, "Memex Photos" on macOS, "memex-photos" on Linux. */
   executableName: string;
   /** The CLI module inside the app archive, relative to app.asar, for example "cli.mjs". */
   cliEntry: string;

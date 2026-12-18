@@ -27,6 +27,8 @@ export {
   zeroSpaceAppName,
 } from "./builder.js";
 export type { BuildArch, BuilderOptions, DesktopInstallPaths, DesktopTarget, LinuxDepends, LinuxFormat } from "./builder.js";
+export { desktopUserDataPath } from "./home.js";
+export type { DesktopUserDataPathOptions } from "./home.js";
 export { buildWindowsCliLauncher, cliShimName, desktopProgram, findWindowsCsc, installedCliShim, unixCliShim, windowsCliLauncherSource, writeCliShim } from "./cli-shim.js";
 export type { CliShimOptions } from "./cli-shim.js";
 export { electronExecutablePath, electronPackageDir, fetchElectron } from "./fetch-electron.js";

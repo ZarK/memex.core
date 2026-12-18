@@ -139,16 +139,16 @@ function findMakensis(): string | undefined {
 const MAKENSIS_BIN = findMakensis();
 
 describe("zero-space installation paths", () => {
-  it("computes zero-space Windows, macOS, and Linux paths for standard apps and home", () => {
+  it("computes Windows/Linux zero-space paths and standard macOS spaced bundle names for standard apps and home", () => {
     expect(installPaths({ app: "photos" })).toEqual({
       folder: "Photos",
       windowsInstallDir: "%LOCALAPPDATA%\\Memex\\Programs\\Photos",
       windowsNsisInstallDir: "$LOCALAPPDATA\\Memex\\Programs\\Photos",
       windowsExecutableStem: "MemexPhotos",
       windowsExecutable: "MemexPhotos.exe",
-      macAppName: "MemexPhotos.app",
-      macInstallPath: "/Applications/MemexPhotos.app",
-      macExecutable: "MemexPhotos",
+      macAppName: "Memex Photos.app",
+      macInstallPath: "/Applications/Memex Photos.app",
+      macExecutable: "Memex Photos",
       linuxInstallDir: "/opt/memex/photos",
       linuxExecutable: "memex-photos",
       linuxSymlink: "/usr/bin/memex-photos",
@@ -171,13 +171,25 @@ describe("zero-space installation paths", () => {
     });
 
     expect(appFolderName({ app: "codesessions" })).toBe("CodeSessions");
-    expect(macAppBundleName({ app: "codesessions" })).toBe("MemexCodeSessions.app");
+    expect(macAppBundleName({ app: "photos" })).toBe("Memex Photos.app");
+    expect(macAppBundleName({ app: "photos", productName: "Memex Photos" })).toBe("Memex Photos.app");
+    expect(macAppBundleName({ app: "codesessions" })).toBe("Memex Code Sessions.app");
     expect(macAppBundleName({ app: "home" })).toBe("Memex.app");
 
-    // No spaces in any computed install path or executable name.
+    // Windows and Linux install paths and executables stay zero-space.
     for (const app of ["photos", "home", "codesessions", "hello"]) {
       const p = installPaths({ app });
-      for (const value of Object.values(p)) {
+      for (const value of [
+        p.folder,
+        p.windowsInstallDir,
+        p.windowsNsisInstallDir,
+        p.windowsExecutableStem,
+        p.windowsExecutable,
+        p.linuxInstallDir,
+        p.linuxExecutable,
+        p.linuxSymlink,
+        p.linuxWmClass,
+      ]) {
         expect(value).not.toContain(" ");
       }
     }
@@ -206,7 +218,7 @@ describe("zero-space installation paths", () => {
       include: desktopAsset(SERVICES_NSIS_INCLUDE),
     });
     expect(config.mac).toMatchObject({
-      executableName: "MemexPhotos",
+      executableName: "Memex Photos",
       extendInfo: { CFBundleDisplayName: "Memex Photos" },
     });
 
@@ -591,7 +603,7 @@ describe("zero-space installation paths", () => {
     60_000,
   );
 
-  it("derives zero-space .app bundle names in electron-builder AppInfo while keeping spaced CFBundleDisplayName", () => {
+  it("derives spaced .app bundle names in electron-builder AppInfo matching productName and CFBundleDisplayName", () => {
     const req = createRequire(path.join(REPO_ROOT, "packages", "desktop", "examples", "hello", "package.json"));
     const { AppInfo } = req("electron-builder") as {
       AppInfo: new (info: Record<string, unknown>, buildVersion: unknown, platformOptions: Record<string, unknown>, normalizeNfd: boolean) => {
@@ -607,7 +619,7 @@ describe("zero-space installation paths", () => {
       photosConfig.mac,
       true,
     );
-    expect(`${photosInfo.productFilename}.app`).toBe("MemexPhotos.app");
+    expect(`${photosInfo.productFilename}.app`).toBe("Memex Photos.app");
     expect(photosInfo.productName).toBe("Memex Photos");
     expect(photosConfig.mac.extendInfo.CFBundleDisplayName).toBe("Memex Photos");
 
@@ -653,9 +665,9 @@ describe("zero-space installation paths", () => {
       packagedInstallDirectory({
         packaged: true,
         platform: "darwin",
-        exePath: "/Applications/MemexPhotos.app/Contents/MacOS/MemexPhotos",
+        exePath: "/Applications/Memex Photos.app/Contents/MacOS/Memex Photos",
       }),
-    ).toBe("/Applications/MemexPhotos.app");
+    ).toBe("/Applications/Memex Photos.app");
     expect(
       packagedInstallDirectory({
         packaged: true,
